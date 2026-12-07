@@ -1,0 +1,1 @@
+ALTER TABLE public.customers ADD COLUMN credit_balance numeric NOT NULL DEFAULT 0;

@@ -1,0 +1,2 @@
+ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS whatsapp_invalid BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS idx_customers_whatsapp_invalid ON public.customers (whatsapp_invalid) WHERE whatsapp_invalid = true;

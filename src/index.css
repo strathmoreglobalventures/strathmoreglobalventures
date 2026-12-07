@@ -1,0 +1,250 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* LAWMA & Strathmore Global Ventures Professional Design System */
+
+@layer base {
+  :root {
+    --background: 120 10% 97%;
+    --foreground: 150 30% 10%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 150 30% 10%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 150 30% 10%;
+
+    --primary: 142 70% 28%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 210 80% 38%;
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 120 10% 94%;
+    --muted-foreground: 120 10% 30%;
+
+    --accent: 45 100% 50%;
+    --accent-foreground: 0 0% 10%;
+
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 120 10% 88%;
+    --input: 120 10% 75%;
+    --ring: 142 70% 35%;
+
+    --radius: 0.75rem;
+
+    --success: 142 70% 35%;
+    --success-foreground: 0 0% 100%;
+    
+    --warning: 38 100% 50%;
+    --warning-foreground: 0 0% 100%;
+
+    --sidebar-background: 0 0% 98%;
+    --sidebar-foreground: 150 10% 26%;
+    --sidebar-primary: 142 70% 35%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 120 10% 95%;
+    --sidebar-accent-foreground: 150 10% 10%;
+    --sidebar-border: 120 10% 90%;
+    --sidebar-ring: 142 70% 35%;
+  }
+
+  .dark {
+    --background: 150 30% 6%;
+    --foreground: 120 10% 98%;
+
+    --card: 150 30% 9%;
+    --card-foreground: 120 10% 98%;
+
+    --popover: 150 30% 9%;
+    --popover-foreground: 120 10% 98%;
+
+    --primary: 142 70% 45%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 210 80% 55%;
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 150 30% 14%;
+    --muted-foreground: 120 15% 70%;
+
+    --accent: 45 100% 55%;
+    --accent-foreground: 0 0% 10%;
+
+    --destructive: 0 72% 55%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 150 30% 16%;
+    --input: 150 30% 16%;
+    --ring: 142 70% 45%;
+
+    --success: 142 70% 45%;
+    --success-foreground: 0 0% 100%;
+    
+    --warning: 38 100% 60%;
+    --warning-foreground: 0 0% 100%;
+
+    --sidebar-background: 150 30% 8%;
+    --sidebar-foreground: 120 10% 95%;
+    --sidebar-primary: 142 70% 45%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 150 30% 12%;
+    --sidebar-accent-foreground: 120 10% 95%;
+    --sidebar-border: 150 30% 14%;
+    --sidebar-ring: 142 70% 45%;
+  }
+}
+
+@layer base {
+  *, ::before, ::after {
+    border-color: hsl(var(--border));
+  }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+
+  .font-display {
+    font-family: system-ui, -apple-system, sans-serif;
+    font-weight: 700;
+  }
+
+  input:not(.auth-input-white input),
+  textarea:not(.auth-input-white textarea),
+  select:not(.auth-input-white select) {
+    color: hsl(var(--primary));
+  }
+  input::placeholder, textarea::placeholder {
+    color: hsl(var(--primary) / 0.6);
+  }
+
+  .auth-input-white input,
+  .auth-input-white textarea,
+  .auth-input-white select {
+    background-color: white;
+    color: hsl(150 30% 10%);
+    border-color: hsl(120 10% 82%);
+  }
+  .auth-input-white input::placeholder,
+  .auth-input-white textarea::placeholder {
+    color: hsl(120 10% 55%);
+  }
+  .auth-input-white input:focus,
+  .auth-input-white textarea:focus,
+  .auth-input-white select:focus {
+    background-color: white;
+    border-color: hsl(142 70% 35%);
+  }
+}
+
+/* Prevent Chrome Android compositor ghosting on cards inside dark scroll containers */
+@media (max-width: 768px) {
+  .dark .grid > *,
+  .dark [class*="space-y-"] > * {
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+}
+
+@layer utilities {
+  .glass {
+    @apply bg-card border border-border/50;
+  }
+
+  .glass-strong {
+    @apply bg-card border border-border/60;
+  }
+
+  .gradient-text {
+    @apply bg-gradient-to-r from-primary via-secondary to-accent bg-clip-text text-transparent;
+  }
+
+  .gradient-primary {
+    @apply bg-gradient-to-r from-primary to-secondary;
+  }
+
+  .gradient-accent {
+    @apply bg-gradient-to-r from-accent to-secondary;
+  }
+
+  .hover-lift {
+    @apply transition-transform duration-150 hover:-translate-y-1;
+  }
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  @apply bg-muted/50 rounded-full;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply bg-muted-foreground/30 rounded-full;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-muted-foreground/50;
+}
+
+/* Selection styling */
+::selection {
+  @apply bg-primary/30 text-foreground;
+}
+
+/* Touch responsiveness */
+button, a, [role="button"], input, select, textarea {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Font display optimization */
+@font-face {
+  font-family: system-ui;
+  font-display: swap;
+}
+
+/* Reduce motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Carousel fade animation ── */
+@keyframes carousel-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ── Page loader animations ── */
+@keyframes loader-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.05); }
+}
+@keyframes loader-slide {
+  0% { width: 0%; margin-left: 0; }
+  50% { width: 60%; margin-left: 20%; }
+  100% { width: 0%; margin-left: 100%; }
+}
+
+/* ── Below-the-fold rendering skip ──
+   Browsers skip layout/paint for off-screen sections tagged with .content-auto,
+   which cuts main-thread work on first paint and improves Speed Index. */
+.content-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 400px;
+}
+

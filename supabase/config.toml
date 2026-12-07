@@ -1,0 +1,94 @@
+project_id = "nllkahqtlghehndclpjw"
+
+[functions.initialize-payment]
+verify_jwt = false
+
+[functions.paystack-webhook]
+verify_jwt = false
+
+[functions.process-refund]
+verify_jwt = false
+
+[functions.generate-payment-link]
+verify_jwt = false
+
+[functions.send-bill-email]
+verify_jwt = false
+
+[functions.create-paystack-dva]
+verify_jwt = false
+
+[functions.update-paystack-customer]
+verify_jwt = false
+
+[functions.generate-monthly-bills]
+verify_jwt = false
+
+[functions.send-bulk-bill-emails]
+verify_jwt = false
+
+[functions.master-key-login]
+verify_jwt = false
+
+[functions.send-bulk-payment-details]
+verify_jwt = false
+
+[functions.send-payment-details]
+verify_jwt = false
+
+[functions.process-advance-payment]
+verify_jwt = false
+
+[functions.dev-mode-login]
+verify_jwt = false
+
+[functions.regenerate-dva]
+verify_jwt = false
+
+[functions.send-contact-message]
+verify_jwt = false
+
+[functions.reset-customer-password]
+verify_jwt = false
+
+[functions.create-customer-account]
+verify_jwt = false
+
+[functions.verify-customer-identity]
+verify_jwt = false
+
+[functions.customer-password-login]
+verify_jwt = false
+
+[functions.send-bulk-bill-whatsapp]
+verify_jwt = false
+
+[functions.get-customer-monthly-charge]
+verify_jwt = false
+
+[functions.lookup-customer]
+verify_jwt = false
+
+[functions.verify-customer-status]
+verify_jwt = false
+
+[functions.verify-payment]
+verify_jwt = false
+
+[functions.send-revenue-report]
+verify_jwt = false
+
+[functions.generate-single-customer-bill]
+verify_jwt = false
+
+[functions.send-monthly-expense-report]
+verify_jwt = false
+
+[functions.admin-password-reset]
+verify_jwt = false
+
+[functions.verify-admin-password]
+verify_jwt = false
+
+[functions.save-pre-onboarding-months]
+verify_jwt = false

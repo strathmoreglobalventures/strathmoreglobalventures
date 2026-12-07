@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Strathmore Global Ventures | Waste Disposal Bill Payment Portal - Lagos, Nigeria</title>
+    <meta name="description" content="Pay your waste disposal bills online with Strathmore Global Ventures (SGV) in partnership with LAWMA Lagos. Secure payments for residential, commercial & institutional properties in Ogba, Ikeja, Lagos State, Nigeria." />
+    <meta name="keywords" content="Strathmore Global Ventures, SGV, waste management Lagos, LAWMA, waste disposal bill payment, Ogba waste management, Lagos waste disposal, pay waste bill online, Lagos State waste, Ikeja waste management, LAWMA bill payment, waste disposal Nigeria, Strathmore Global, SGV Lagos, waste collection Lagos, environmental services Lagos, waste PSP Lagos, LAWMA PSP operator" />
+    <meta name="author" content="Strathmore Global Ventures" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="googlebot" content="index, follow, max-snippet:-1, max-image-preview:large" />
+    <meta name="bingbot" content="index, follow" />
+    <link rel="canonical" href="https://sgvnigeria.com/" />
+
+    <link rel="icon" type="image/png" href="/favicon-192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <!-- Preload above-the-fold imagery. AVIF first (20-45% smaller than WebP),
+         with a resolution-appropriate variant per breakpoint so mobile never
+         downloads desktop-sized pixels. WebP stays as the <picture> fallback. -->
+    <link rel="preload" as="image" type="image/avif" href="/waste-1-sm.avif" media="(max-width:640px)" fetchpriority="high" />
+    <link rel="preload" as="image" type="image/avif" href="/waste-1.avif" media="(min-width:641px)" fetchpriority="high" />
+    <link rel="preload" as="image" type="image/avif" href="/sgv-logo.avif" fetchpriority="high" />
+    <link rel="preload" as="image" type="image/avif" href="/lawma-logo.avif" fetchpriority="high" />
+    <link rel="preload" as="image" type="image/avif" href="/lagos-coat.avif" fetchpriority="high" />
+    <link rel="modulepreload" href="/src/main.tsx" />
+
+
+    <!-- Preconnect to backend so first auth/data round-trip starts during HTML parse -->
+    <link rel="preconnect" href="https://nllkahqtlghehndclpjw.supabase.co" crossorigin />
+    <link rel="dns-prefetch" href="https://nllkahqtlghehndclpjw.supabase.co" />
+    <link rel="preconnect" href="https://api.paystack.co" crossorigin />
+    <link rel="dns-prefetch" href="https://api.paystack.co" />
+    <link rel="preconnect" href="https://js.paystack.co" crossorigin />
+    <link rel="dns-prefetch" href="https://js.paystack.co" />
+
+    <meta name="theme-color" content="#1a8c3f" />
+    <meta name="msapplication-TileColor" content="#1a8c3f" />
+    <meta name="msapplication-TileImage" content="/favicon-192.png" />
+    <meta name="format-detection" content="telephone=yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="SGV Bills" />
+
+    <meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests; object-src 'none'; base-uri 'self'; form-action 'self' https://silicontech.online" />
+    <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+    <meta http-equiv="X-DNS-Prefetch-Control" content="on" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+
+    <meta property="og:title" content="Strathmore Global Ventures | Pay Your Waste Disposal Bill Online - Lagos" />
+    <meta property="og:description" content="Official LAWMA-partnered waste disposal bill payment portal. Pay securely online for residential, commercial & institutional properties in Lagos State, Nigeria." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://sgvnigeria.com/" />
+    <meta property="og:site_name" content="Strathmore Global Ventures" />
+    <meta property="og:locale" content="en_NG" />
+    <meta property="og:image" content="https://sgvnigeria.com/favicon-192.png" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <meta property="og:image:alt" content="Strathmore Global Ventures Logo" />
+
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Strathmore Global Ventures | Waste Disposal Bill Payment - Lagos" />
+    <meta name="twitter:description" content="Pay your LAWMA waste disposal bills online. Secure portal for Lagos residents and businesses by Strathmore Global Ventures." />
+    <meta name="twitter:image" content="https://sgvnigeria.com/favicon-192.png" />
+    <meta name="twitter:image:alt" content="Strathmore Global Ventures - Waste Management Lagos" />
+
+    <!-- JSON-LD structured data moved to end of <body> for faster HTML parse -->
+
+    <style>
+      /* Critical inline CSS — renders instantly before any JS */
+      *{box-sizing:border-box}
+      html{-webkit-text-size-adjust:100%}
+      body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeSpeed;background:#f8faf8;color:#0f172a;overflow-x:hidden}
+      #root{min-height:100dvh;display:flex;flex-direction:column;contain:layout style}
+      img,video{max-width:100%;height:auto;display:block}
+      button,a,[role="button"]{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+      /* Instant static hero — a pixel-accurate copy of the React hero so the
+         above-the-fold view is visually COMPLETE at first paint (Speed Index),
+         not a grey placeholder. Removed the moment React mounts. */
+      .sh{background:#f8faf8;min-height:100dvh;contain:layout paint;text-align:center}
+      .sh-hdr{background:#fff;border-bottom:1px solid #e8ede8;padding:16px}
+      .sh-nav{display:flex;align-items:center;justify-content:center;gap:40px}
+      .sh-nav img{object-fit:contain}
+      .sh-nav>:first-child img{width:64px;height:64px;border-radius:50%;object-fit:cover}
+      .sh-nav>:nth-child(2) img{width:80px;height:80px}
+      .sh-nav>:nth-child(3) img{width:96px;height:96px}
+      .sh-img picture{display:block;width:100%;height:100%}
+
+      .sh-main{max-width:1280px;margin:0 auto;padding:48px 16px 0}
+      .sh-badge{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:8px 16px;max-width:100%;border-radius:999px;background:rgba(21,121,58,.1);border:1px solid rgba(21,121,58,.3);font-size:14px;font-weight:600;margin-bottom:24px;line-height:20px}
+      .sh-h1{font-size:30px;line-height:36px;font-weight:700;margin:0 0 16px;color:#15793A}
+      .sh-p{font-size:18px;line-height:28px;color:#455445;margin:0 0 16px}
+      .sh-h2{font-size:24px;line-height:32px;font-weight:700;margin:0 0 32px;color:#1361AE}
+      .sh-lead{font-size:18px;line-height:28px;color:#455445;max-width:672px;margin:0 auto 40px}
+      .sh-btn{height:64px;width:100%;max-width:100%;padding:0 40px;background:#15793A;color:#fff;border:0;border-radius:12px;font-size:18px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;margin-bottom:48px}
+      .sh-img{position:relative;width:100%;height:280px;border-radius:16px;overflow:hidden;box-shadow:0 10px 15px -3px rgba(0,0,0,.1)}
+      .sh-img img{width:100%;height:100%;object-fit:cover}
+      @media (min-width:640px){.sh-btn{width:auto;min-width:200px}}
+      @media (min-width:768px){.sh-h1{font-size:48px;line-height:1.1}.sh-h2{font-size:30px;line-height:36px}.sh-main{padding-top:80px}.sh-img{height:400px}}
+
+    </style>
+  </head>
+
+  <body>
+    <noscript>
+      <div style="padding:2rem;text-align:center;font-family:sans-serif">
+        <h1>Strathmore Global Ventures - Waste Disposal Bill Payment</h1>
+        <p>Please enable JavaScript to use the waste disposal bill payment portal.</p>
+        <p>Contact us: 08060799568, 08023123672 | strathmoreglobalventures@gmail.com | 93 Yaya Abatan Street, Ogba, Ikeja, Lagos</p>
+      </div>
+    </noscript>
+    <!-- Instant static hero: real above-the-fold content painted before any JS.
+         Replaced by the React tree on mount (identical layout, zero shift). -->
+    <div id="root">
+      <div class="sh" id="hp-skel">
+        <div class="sh-hdr">
+          <div class="sh-nav">
+            <picture>
+              <source srcset="/sgv-logo.avif" type="image/avif" />
+              <img src="/sgv-logo.webp" alt="Strathmore Global Ventures Logo" width="96" height="96" fetchpriority="high" decoding="sync" />
+            </picture>
+            <picture>
+              <source srcset="/lawma-logo.avif" type="image/avif" />
+              <img src="/lawma-logo.webp" alt="LAWMA Logo" width="112" height="112" fetchpriority="high" decoding="sync" />
+            </picture>
+            <picture>
+              <source srcset="/lagos-coat.avif" type="image/avif" />
+              <img src="/lagos-coat.webp" alt="Lagos State Coat of Arms" width="144" height="144" fetchpriority="high" decoding="sync" />
+            </picture>
+          </div>
+        </div>
+        <div class="sh-main">
+          <div class="sh-badge"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#15793A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>Placing Our Customers and the Environment First</div>
+          <div class="sh-h1">Lagos Waste Management Authority</div>
+          <p class="sh-p">In Conjunction With</p>
+          <div class="sh-h2">Strathmore Global Ventures</div>
+          <p class="sh-lead">Online Waste Disposal Bill Payment Portal. Pay your waste management bills securely and conveniently.</p>
+          <div class="sh-btn">Pay Bill</div>
+          <div class="sh-img">
+            <picture>
+              <source srcset="/waste-1-sm.avif" media="(max-width:640px)" type="image/avif" />
+              <source srcset="/waste-1.avif" type="image/avif" />
+              <source srcset="/waste-1-sm.webp" media="(max-width:640px)" type="image/webp" />
+              <img src="/waste-1.webp" alt="Waste management service" width="800" height="400" fetchpriority="high" decoding="sync" />
+            </picture>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.tsx"></script>
+
+    <!-- JSON-LD structured data — placed at end of body so it does not block HTML parsing or LCP -->
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Strathmore Global Ventures","alternateName":["SGV","Strathmore Global"],"url":"https://sgvnigeria.com","logo":"https://sgvnigeria.com/favicon-192.png","description":"Official LAWMA-partnered waste disposal bill payment portal serving Lagos State, Nigeria.","telephone":["+2348080471966","+2347042988909","+2348111828212","+2347078399448"],"email":"strathmoreglobalventures@gmail.com","address":{"@type":"PostalAddress","streetAddress":"93 Yaya Abatan Street","addressLocality":"Ogba, Ikeja","addressRegion":"Lagos","postalCode":"100271","addressCountry":"NG"},"areaServed":{"@type":"City","name":"Lagos","containedInPlace":{"@type":"Country","name":"Nigeria"}}}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LocalBusiness","name":"Strathmore Global Ventures","alternateName":"SGV","description":"Waste disposal bill payment portal in partnership with Lagos Waste Management Authority (LAWMA).","url":"https://sgvnigeria.com","telephone":["+2348080471966","+2347042988909","+2348111828212","+2347078399448"],"email":"strathmoreglobalventures@gmail.com","image":"https://sgvnigeria.com/favicon-192.png","address":{"@type":"PostalAddress","streetAddress":"93 Yaya Abatan Street","addressLocality":"Ogba, Ikeja","addressRegion":"Lagos","postalCode":"100271","addressCountry":"NG"},"openingHoursSpecification":{"@type":"OpeningHoursSpecification","dayOfWeek":["Monday","Tuesday","Wednesday","Thursday","Friday"],"opens":"08:00","closes":"17:00"},"geo":{"@type":"GeoCoordinates","latitude":"6.6234567","longitude":"3.3456789"},"serviceType":["Waste Management Services","Waste Disposal Bill Payment","Environmental Services"],"areaServed":{"@type":"City","name":"Lagos"},"priceRange":"$$","paymentAccepted":["Bank Transfer","Online Payment","Virtual Account"],"currenciesAccepted":"NGN"}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Strathmore Global Ventures","alternateName":"SGV Bill Payment Portal","url":"https://sgvnigeria.com"}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"Service","name":"Waste Disposal Bill Payment","provider":{"@type":"Organization","name":"Strathmore Global Ventures"},"serviceType":"Waste Management","areaServed":{"@type":"City","name":"Lagos","containedInPlace":{"@type":"Country","name":"Nigeria"}},"description":"Online waste disposal bill payment for residential, commercial, and institutional properties in Lagos.","offers":{"@type":"Offer","priceCurrency":"NGN","availability":"https://schema.org/InStock"}}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sgvnigeria.com/"},{"@type":"ListItem","position":2,"name":"Pay Bill","item":"https://sgvnigeria.com/customer-auth"},{"@type":"ListItem","position":3,"name":"Privacy Policy","item":"https://sgvnigeria.com/privacy-policy"}]}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"How do I pay my waste disposal bill with Strathmore Global Ventures?","acceptedAnswer":{"@type":"Answer","text":"You can pay your waste disposal bill online through our secure portal at sgvnigeria.com. Log in with your customer reference code, view your outstanding bills, and pay via bank transfer to your dedicated virtual account or online payment on our website."}},{"@type":"Question","name":"What areas does Strathmore Global Ventures cover in Lagos?","acceptedAnswer":{"@type":"Answer","text":"Strathmore Global Ventures operates in partnership with LAWMA and primarily serves the Ogba, Ikeja area of Lagos State, Nigeria."}},{"@type":"Question","name":"Is Strathmore Global Ventures an official LAWMA partner?","acceptedAnswer":{"@type":"Answer","text":"Yes, Strathmore Global Ventures (SGV) is an official Private Sector Participant (PSP) operating in partnership with the Lagos Waste Management Authority (LAWMA)."}},{"@type":"Question","name":"What payment methods are accepted for waste disposal bills?","acceptedAnswer":{"@type":"Answer","text":"We accept bank transfer to your dedicated virtual account number, and online payment through our secure Paystack-powered payment gateway."}},{"@type":"Question","name":"Can I pay waste disposal bills in advance?","acceptedAnswer":{"@type":"Answer","text":"Yes, our portal allows you to make advance payments that are automatically applied to future billing months."}}]}</script>
+  </body>
+</html>

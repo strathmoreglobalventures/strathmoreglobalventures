@@ -1,0 +1,1 @@
+ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS pre_onboarding_paid_months text[] NOT NULL DEFAULT '{}'::text[];
