@@ -2,6 +2,7 @@ import { requireAdmin } from "../_shared/security.ts";
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { Resend } from "https://esm.sh/resend@2.0.0";
+import { canSendEmail, recordEmailUsage } from "../_shared/email-quota.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -98,6 +99,18 @@ const handler = async (req: Request): Promise<Response> => {
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Enforce 100 emails/day quota limit
+    const allowed = await canSendEmail(supabase, 1);
+    if (!allowed) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: "Daily email limit of 100 reached. Please continue tomorrow or wait for the quota reset.",
+        }),
+        { status: 429, headers: { "Content-Type": "application/json", ...corsHeaders } }
+      );
+    }
+
     const { customerId, billId, includeArrears = true, paymentUrl }: BillEmailRequest = await req.json();
 
     const { data: customer, error: customerError } = await supabase
@@ -115,7 +128,6 @@ const handler = async (req: Request): Promise<Response> => {
     const customerAddress = housing
       ? `No ${housing.number}${streetObj?.name ? `, ${streetObj.name} street` : ""}${estateObj?.name ? `, ${estateObj.name} estate` : ""}`
       : "";
-
 
     let billsQuery = supabase
       .from("customer_bills")
@@ -189,7 +201,6 @@ const handler = async (req: Request): Promise<Response> => {
         <p style="margin:0 0 6px;font-size:13px;color:#6b7280;">Customer ID: <strong>${customer.unique_id.toString().padStart(5, "0")}</strong></p>
         ${customerAddress ? `<p style="margin:0 0 18px;font-size:13px;color:#6b7280;">Address: <strong>${customerAddress}</strong></p>` : ""}
 
-        
         ${currentBill ? `
           <div style="background-color:#f8fafc;padding:16px;border-radius:8px;margin-bottom:16px;">
             <h2 style="margin:0 0 10px;color:#1f2937;font-size:15px;">Bill for ${formatMonth(currentBill.billing_month)}</h2>
@@ -255,6 +266,9 @@ const handler = async (req: Request): Promise<Response> => {
     });
 
     console.log("Email sent:", emailResponse);
+
+    // Atomically increment quota counter
+    await recordEmailUsage(supabase, 1);
 
     await supabase.from("notification_logs").insert({
       customer_id: customerId,
