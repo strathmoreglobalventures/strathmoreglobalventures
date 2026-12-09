@@ -377,16 +377,16 @@ const AdminGate = ({ children }: Props) => {
       <div className="min-h-screen bg-background flex items-center justify-center p-4 overflow-hidden dark auth-input-white">
         {/* Animated Background */}
         <div className="fixed inset-0 pointer-events-none">
-          <div className="absolute inset-0 bg-gradient-to-br from-accent/5 via-transparent to-primary/5" />
+          <div className="absolute inset-0 bg-gradient-to-br from-secondary/5 via-transparent to-accent/5" />
           <motion.div
             animate={{ x: [0, 50, 0], y: [0, -30, 0] }}
             transition={{ duration: 15, repeat: Infinity, ease: 'linear' }}
-            className="absolute top-1/3 -left-10 w-72 h-72 bg-accent/10 rounded-full blur-3xl"
+            className="absolute top-1/3 -left-10 w-72 h-72 bg-secondary/10 rounded-full blur-3xl"
           />
           <motion.div
             animate={{ x: [0, -50, 0], y: [0, 30, 0] }}
             transition={{ duration: 20, repeat: Infinity, ease: 'linear' }}
-            className="absolute bottom-1/3 -right-10 w-72 h-72 bg-primary/10 rounded-full blur-3xl"
+            className="absolute bottom-1/3 -right-10 w-72 h-72 bg-accent/10 rounded-full blur-3xl"
           />
         </div>
 
@@ -416,7 +416,7 @@ const AdminGate = ({ children }: Props) => {
                 initial={{ scale: 0.8, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 transition={{ delay: 0.3, duration: 0.4, type: 'spring', stiffness: 200 }}
-                className="mx-auto w-16 h-16 gradient-accent rounded-2xl flex items-center justify-center mb-4 shadow-lg glow-accent"
+                className="mx-auto w-16 h-16 gradient-secondary rounded-2xl flex items-center justify-center mb-4 shadow-lg"
               >
                 <Shield className="h-8 w-8 text-white" />
               </motion.div>
@@ -427,7 +427,7 @@ const AdminGate = ({ children }: Props) => {
             <CardContent>
               {status === 'checking' ? (
                 <div className="flex justify-center py-10">
-                  <Loader2 className="h-6 w-6 animate-spin text-accent" />
+                  <Loader2 className="h-6 w-6 animate-spin text-secondary" />
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4">
@@ -457,7 +457,7 @@ const AdminGate = ({ children }: Props) => {
                         placeholder="••••••••"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        className="h-12 pr-10 bg-muted/50 border-border/50 focus:border-accent/50 transition-colors"
+                        className="h-12 pr-10 bg-muted/50 border-border/50 focus:border-secondary/50 transition-colors"
                         autoComplete="current-password"
                         required
                       />
@@ -474,7 +474,7 @@ const AdminGate = ({ children }: Props) => {
 
                   <Button
                     type="submit"
-                    className="w-full h-12 gradient-accent hover:opacity-90 transition-all duration-300 hover:scale-[1.02] hover:shadow-lg hover:shadow-accent/25"
+                    className="w-full h-12 gradient-secondary hover:opacity-90 transition-all duration-300 hover:scale-[1.02] hover:shadow-lg"
                     disabled={loading}
                   >
                     {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Sign In as Admin'}
@@ -484,7 +484,7 @@ const AdminGate = ({ children }: Props) => {
                     type="button"
                     disabled={loading}
                     onClick={handleForgotPassword}
-                    className="w-full text-sm text-accent hover:text-accent/80 transition-colors"
+                    className="w-full text-sm text-muted-foreground hover:text-foreground transition-colors"
                   >
                     Forgot password?
                   </button>
