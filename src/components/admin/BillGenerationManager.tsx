@@ -604,89 +604,13 @@ const BillGenerationManager = ({ customerCount, onBillsGenerated, customers: pro
               Send Bill Notifications for {format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}
             </h4>
 
-            {/* Send Email Notifications */}
-            <div className="p-4 rounded-xl bg-muted/20 border border-border/50 space-y-3">
-              <div className="flex items-center gap-3 mb-1">
-                <Mail className="h-5 w-5 text-primary" />
-                <div>
-                  <h4 className="font-bold">Send Bill Statements via Email</h4>
-                  <p className="text-xs text-muted-foreground">
-                    Send email notifications to customers with unpaid bills for {format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}
-                  </p>
-                </div>
-              </div>
+                        {/* Bill Email Quota & Queue Manager */}
+            <BillEmailQueueManager
+              estates={propEstates}
+              streets={propStreets}
+              defaultMonth={selectedMonth}
+            />
 
-              <div className="space-y-1.5">
-                <Label className="text-xs text-muted-foreground">Send Mode</Label>
-                <Select value={emailSendMode} onValueChange={(v) => setEmailSendMode(v as 'all' | 'unsent_only')}>
-                  <SelectTrigger className="bg-muted/30 border-border/50">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">Send to all customers with unpaid bills</SelectItem>
-                    <SelectItem value="unsent_only">Send only to those not yet emailed this month</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <Button
-                onClick={() => setEmailPasswordDialogOpen(true)}
-                disabled={sendingEmails || !selectedMonth}
-                className="w-full gap-2 h-10"
-                variant="outline"
-              >
-                {sendingEmails ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Sending Emails...
-                  </>
-                ) : (
-                  <>
-                    <Send className="h-4 w-4" />
-                    {emailSendMode === 'unsent_only' ? 'Send to Unsent Customers' : 'Send to All Customers'}
-                  </>
-                )}
-              </Button>
-            </div>
-
-            {/* Email Result */}
-            <AnimatePresence>
-              {emailResult && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  className="p-4 rounded-xl bg-primary/10 border border-primary/30"
-                >
-                  <div className="flex items-center gap-3 mb-3">
-                    <Mail className="h-5 w-5 text-primary" />
-                    <h4 className="font-bold text-primary">Email Notifications Sent</h4>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 text-sm">
-                    <div>
-                      <p className="text-muted-foreground">Delivered</p>
-                      <p className="font-bold text-lg text-accent">{emailResult.emailsSent}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Failed</p>
-                      <p className={`font-bold text-lg ${emailResult.emailsFailed > 0 ? 'text-destructive' : ''}`}>
-                        {emailResult.emailsFailed}
-                      </p>
-                    </div>
-                  </div>
-                  {emailResult.errors && emailResult.errors.length > 0 && (
-                    <div className="mt-3 text-sm text-muted-foreground">
-                      {emailResult.errors.slice(0, 3).map((err, i) => (
-                        <p key={i} className="text-xs">• {err}</p>
-                      ))}
-                      {emailResult.errors.length > 3 && (
-                        <p className="text-xs">...and {emailResult.errors.length - 3} more</p>
-                      )}
-                    </div>
-                  )}
-                </motion.div>
-              )}
-            </AnimatePresence>
 
             {/* Send WhatsApp Notifications */}
             <div className="p-4 rounded-xl bg-muted/20 border border-border/50">
