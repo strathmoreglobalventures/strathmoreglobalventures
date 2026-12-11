@@ -228,19 +228,30 @@ const CustomerManager = ({
       }
     };
 
-    const loadUnpaidBills = async () => {
-      const { data } = await supabase
-        .from('customer_bills')
-        .select('customer_id, amount, paid_amount, status')
-        .in('customer_id', customerIds)
-        .neq('status', 'paid');
-      if (data) {
-        const map: Record<string, number> = {};
-        data.forEach(b => {
-          map[b.customer_id] = (map[b.customer_id] || 0) + (Number(b.amount) - Number(b.paid_amount));
-        });
-        setUnpaidBillsMap(map);
+        const loadUnpaidBills = async () => {
+      let allBills: { customer_id: string; amount: number; paid_amount: number | null }[] = [];
+      let from = 0;
+      const pageSize = 1000;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from('customer_bills')
+          .select('customer_id, amount, paid_amount, status')
+          .in('customer_id', customerIds)
+          .neq('status', 'paid')
+          .range(from, from + pageSize - 1);
+
+        if (error || !data || data.length === 0) break;
+        allBills = allBills.concat(data);
+        if (data.length < pageSize) break;
+        from += pageSize;
       }
+
+      const map: Record<string, number> = {};
+      allBills.forEach((b) => {
+        map[b.customer_id] = (map[b.customer_id] || 0) + (Number(b.amount) - Number(b.paid_amount || 0));
+      });
+      setUnpaidBillsMap(map);
     };
 
     const loadLastReminders = async () => {
