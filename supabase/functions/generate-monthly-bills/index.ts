@@ -137,14 +137,11 @@ serve(async (req) => {
       throw new Error("Billing is only supported from February 2026 onwards");
     }
 
-
-
     const now = new Date();
     const currentYearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
     const isPastMonth = billingMonth < currentYearMonth;
     console.log("Generating bills for month:", billingMonth, isPastMonth ? "(past month)" : billingMonth > currentYearMonth ? "(future month)" : "(current month)");
-
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -186,9 +183,6 @@ serve(async (req) => {
     const dueDate = `${billingMonth}-15`;
 
     // Idempotency: only short-circuit when a FULL run already exists for this month.
-    // A handful of pre-existing bills (single-customer generation, advance payments,
-    // manual reconciliation) must NOT block the monthly run — per-customer upsert
-    // below already prevents duplicates.
     if (!force) {
       const { data: existing, error: existingError } = await supabase
         .from("customer_bills")
@@ -221,9 +215,6 @@ serve(async (req) => {
         console.log(`Partial bills exist for ${billingMonth} (${existing.length}/${customers.length}) — continuing run.`);
       }
     }
-
-
-
 
     let billsCreated = 0;
     let billsUpdated = 0;
@@ -314,12 +305,11 @@ serve(async (req) => {
           .maybeSingle();
 
         const existingPaid = Number(existingBill?.paid_amount || 0);
-        const existingAmount = Number(existingBill?.amount || 0);
 
         // If this month was explicitly covered by an advance payment plan, mark bill as paid
         if (advanceMonthsCovered.includes(billingMonth)) {
           if (existingBill) {
-            if (existingBill.status !== 'paid' || existingPaid < amount || existingAmount !== amount) {
+            if (existingBill.status !== 'paid' || existingPaid < amount) {
               await supabase
                 .from('customer_bills')
                 .update({ status: 'paid', paid_amount: amount, amount, updated_at: new Date().toISOString() })
@@ -343,13 +333,17 @@ serve(async (req) => {
           return { skipped: true, amount };
         }
 
-        // If bill already exists AND is fully paid, do nothing — do NOT re-deduct credit/advance
-        if (existingBill && existingBill.status === 'paid' && existingPaid >= amount) {
-          return { skipped: true, amount };
+        // 1. If bill already exists AND is fully paid, NEVER touch it — do NOT re-open or inflate historical bills
+        if (existingBill && existingBill.status === 'paid') {
+          return { skipped: true, amount: Number(existingBill.amount) };
         }
 
+        // 2. Protect historical bills: If a bill already exists, preserve its original billed amount
+        // New price rates from property_pricing only apply to newly generated bills for current/future months.
+        const billAmount = existingBill ? Number(existingBill.amount) : amount;
+
         // Only the outstanding portion should draw from credit/advance
-        let outstanding = existingBill ? Math.max(amount - existingPaid, 0) : amount;
+        let outstanding = existingBill ? Math.max(billAmount - existingPaid, 0) : billAmount;
         let appliedFromBalances = existingPaid; // paid_amount to persist on the bill
 
         if (!isPastMonth && outstanding > 0 && creditBalance > 0) {
@@ -368,14 +362,14 @@ serve(async (req) => {
             balance_before: creditBalance,
             balance_after: newCreditBalance,
             billing_month: billingDate,
-            notes: `Credit balance deducted for ${billingMonth} billing (₦${amount.toLocaleString()})`,
+            notes: `Credit balance deducted for ${billingMonth} billing (₦${billAmount.toLocaleString()})`,
           });
 
           outstanding -= creditDeduction;
           appliedFromBalances += creditDeduction;
           const fullyPaid = outstanding <= 0;
           if (resend) {
-            await sendCreditDeductionEmail(resend, customer, billingMonth, creditDeduction, amount, newCreditBalance, fullyPaid);
+            await sendCreditDeductionEmail(resend, customer, billingMonth, creditDeduction, billAmount, newCreditBalance, fullyPaid);
           }
           await logCreditNotification(supabase, customer.id, billingMonth, creditDeduction, fullyPaid);
         }
@@ -397,7 +391,7 @@ serve(async (req) => {
               balance_before: advanceBalance,
               balance_after: newBalance,
               billing_month: billingDate,
-              notes: `Advance balance auto-deducted for ${billingMonth} billing (₦${amount.toLocaleString()})`,
+              notes: `Advance balance auto-deducted for ${billingMonth} billing (₦${billAmount.toLocaleString()})`,
             });
             outstanding -= deductionAmount;
             appliedFromBalances += deductionAmount;
@@ -407,13 +401,14 @@ serve(async (req) => {
         const finalStatus = outstanding <= 0 ? 'paid' : (appliedFromBalances > 0 ? 'partial' : 'unpaid');
 
         if (existingBill) {
-          if (isPastMonth && Number(existingBill.amount) === amount && existingPaid === appliedFromBalances) {
-            return { skipped: true, amount };
+          // If bill was already settled or no balance changes occurred, skip
+          if (existingPaid === appliedFromBalances && Number(existingBill.amount) === billAmount && existingBill.status === finalStatus) {
+            return { skipped: true, amount: billAmount };
           }
           const { error: updateError } = await supabase
             .from("customer_bills")
             .update({
-              amount,
+              amount: billAmount, // Strictly preserves original billed amount; never inflates retroactively
               paid_amount: appliedFromBalances,
               status: finalStatus,
               updated_at: new Date().toISOString(),
@@ -422,7 +417,7 @@ serve(async (req) => {
           if (updateError) {
             return { error: `Failed to update bill for ${customer.full_name}: ${updateError.message}` };
           }
-          return { updated: true, amount };
+          return { updated: true, amount: billAmount };
         } else {
           const { error: insertError } = await supabase
             .from("customer_bills")
@@ -458,8 +453,6 @@ serve(async (req) => {
         if (r.error) errors.push(r.error);
       }
     }
-
-
 
     // Combine missing pricing into errors
     if (missingPricing.length > 0) {
