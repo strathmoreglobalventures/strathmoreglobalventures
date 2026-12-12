@@ -604,12 +604,12 @@ const BillGenerationManager = ({ customerCount, onBillsGenerated, customers: pro
               Send Bill Notifications for {format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}
             </h4>
 
-                        {/* Bill Email Quota & Queue Manager */}
-            <BillEmailQueueManager
-              estates={propEstates}
-              streets={propStreets}
-              defaultMonth={selectedMonth}
-            />
+                        <BillEmailQueueManager
+  estates={propEstates}
+  streets={propStreets}
+  defaultMonth={selectedMonth}
+/>
+
 
 
             {/* Send WhatsApp Notifications */}
@@ -757,3 +757,4 @@ const BillGenerationManager = ({ customerCount, onBillsGenerated, customers: pro
 };
 
 export default BillGenerationManager;
+
