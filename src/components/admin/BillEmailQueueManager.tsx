@@ -17,7 +17,6 @@ import {
   Clock,
   Filter,
   Play,
-  RotateCcw,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import TablePagination from '@/components/TablePagination';
@@ -38,6 +37,7 @@ interface QuotaState {
   limit: number;
   used: number;
   remaining: number;
+  date: string;
 }
 
 interface ActiveBatch {
@@ -47,10 +47,11 @@ interface ActiveBatch {
   estate_name: string | null;
   street_name: string | null;
   status: string;
+  created_at: string;
   queuedCount: number;
 }
 
-interface QueueItem {
+interface QueueLogItem {
   id: string;
   customer_name: string;
   customer_email: string | null;
@@ -66,90 +67,40 @@ interface QueueItem {
   created_at: string;
 }
 
-interface BillEmailQueueManagerProps {
-  estates?: Estate[];
-  streets?: Street[];
-  defaultMonth?: string;
+interface Props {
+  estates: Estate[];
+  streets: Street[];
+  defaultMonth: string;
 }
 
 const PAGE_SIZE = 5;
 
-export default function BillEmailQueueManager({
-  estates: propEstates,
-  streets: propStreets,
-  defaultMonth,
-}: BillEmailQueueManagerProps) {
-  const [selectedMonth, setSelectedMonth] = useState(() => {
-    if (defaultMonth) return defaultMonth;
-    const now = format(new Date(), 'yyyy-MM');
-    return now >= '2026-02' ? now : '2026-02';
-  });
-
-  const [estates, setEstates] = useState<Estate[]>(propEstates || []);
-  const [streets, setStreets] = useState<Street[]>(propStreets || []);
+export default function BillEmailQueueManager({ estates, streets, defaultMonth }: Props) {
+  const [selectedMonth, setSelectedMonth] = useState(defaultMonth || format(new Date(), 'yyyy-MM'));
   const [selectedEstate, setSelectedEstate] = useState<string>('all');
   const [selectedStreet, setSelectedStreet] = useState<string>('all');
 
-  const [quota, setQuota] = useState<QuotaState>({ limit: 100, used: 0, remaining: 100 });
+  const [quota, setQuota] = useState<QuotaState>({ limit: 100, used: 0, remaining: 100, date: '' });
   const [loadingQuota, setLoadingQuota] = useState(false);
 
   const [activeBatch, setActiveBatch] = useState<ActiveBatch | null>(null);
   const [loadingBatch, setLoadingBatch] = useState(false);
 
-  // Send action state
+  const [logs, setLogs] = useState<QueueLogItem[]>([]);
+  const [totalLogs, setTotalLogs] = useState(0);
+  const [page, setPage] = useState(0);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'queued' | 'sent' | 'failed'>('all');
+
   const [sending, setSending] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<'create' | 'continue' | null>(null);
+  const [lastResult, setLastResult] = useState<any>(null);
 
-  // Queue logs and 5-item pagination
-  const [logs, setLogs] = useState<QueueItem[]>([]);
-  const [totalLogs, setTotalLogs] = useState(0);
-  const [page, setPage] = useState(0);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'queued' | 'sent' | 'failed'>('all');
-  const [loadingLogs, setLoadingLogs] = useState(false);
+  const availableStreets = selectedEstate === 'all'
+    ? streets
+    : streets.filter(s => s.estate_id === selectedEstate);
 
-  // Summary of last execution
-  const [lastResult, setLastResult] = useState<{
-    sentCount: number;
-    failedCount: number;
-    queuedRemaining: number;
-    stoppedReason: string | null;
-    message?: string;
-  } | null>(null);
-
-  // Fetch estates and streets if not supplied via props
-  useEffect(() => {
-    if (!propEstates || propEstates.length === 0) {
-      supabase
-        .from('estates')
-        .select('id, name')
-        .order('name')
-        .then(({ data }) => {
-          if (data) setEstates(data);
-        });
-    }
-    if (!propStreets || propStreets.length === 0) {
-      supabase
-        .from('streets')
-        .select('id, name, estate_id')
-        .order('name')
-        .then(({ data }) => {
-          if (data) setStreets(data);
-        });
-    }
-  }, [propEstates, propStreets]);
-
-  // Filter streets when estate changes
-  const availableStreets = streets.filter(
-    s => selectedEstate === 'all' || s.estate_id === selectedEstate
-  );
-
-  const handleEstateChange = (value: string) => {
-    setSelectedEstate(value);
-    setSelectedStreet('all');
-  };
-
-  // Fetch daily email quota
   const fetchQuota = useCallback(async () => {
     setLoadingQuota(true);
     try {
@@ -161,11 +112,12 @@ export default function BillEmailQueueManager({
         .maybeSingle();
 
       if (error) throw error;
-      const used = data?.emails_sent ?? 0;
+      const used = Number(data?.emails_sent ?? 0);
       setQuota({
         limit: 100,
         used,
         remaining: Math.max(0, 100 - used),
+        date: today,
       });
     } catch (err) {
       console.error('Error fetching email quota:', err);
@@ -174,66 +126,60 @@ export default function BillEmailQueueManager({
     }
   }, []);
 
-  // Fetch active batch with queued items
   const fetchActiveBatch = useCallback(async () => {
     setLoadingBatch(true);
     try {
-      const { data: batches, error: batchErr } = await supabase
+      const { data: batches, error } = await supabase
         .from('bill_email_batches')
-        .select('id, billing_month, scope, estate_name, street_name, status')
+        .select('id, billing_month, scope, estate_name, street_name, status, created_at')
         .eq('status', 'active')
         .order('created_at', { ascending: false })
         .limit(1);
 
-      if (batchErr) throw batchErr;
+      if (error) throw error;
 
       if (batches && batches.length > 0) {
         const batch = batches[0];
-        const { count, error: countErr } = await supabase
+        const { count } = await supabase
           .from('bill_email_queue')
-          .select('*', { count: 'exact', head: true })
+          .select('id', { count: 'exact', head: true })
           .eq('batch_id', batch.id)
           .eq('status', 'queued');
 
-        if (countErr) throw countErr;
-
-        if (count && count > 0) {
-          setActiveBatch({ ...batch, queuedCount: count });
-        } else {
-          setActiveBatch(null);
-        }
+        setActiveBatch({
+          ...batch,
+          queuedCount: count ?? 0,
+        });
       } else {
         setActiveBatch(null);
       }
     } catch (err) {
-      console.error('Error fetching active batch:', err);
-      setActiveBatch(null);
+      console.error('Error fetching active bill email batch:', err);
     } finally {
       setLoadingBatch(false);
     }
   }, []);
 
-  // Fetch paginated queue log (5 items per page)
   const fetchLogs = useCallback(async () => {
     setLoadingLogs(true);
     try {
-      const from = page * PAGE_SIZE;
-      const to = from + PAGE_SIZE - 1;
-
       let query = supabase
         .from('bill_email_queue')
         .select('*', { count: 'exact' })
-        .order('created_at', { ascending: false })
-        .range(from, to);
+        .order('created_at', { ascending: false });
 
       if (statusFilter !== 'all') {
         query = query.eq('status', statusFilter);
       }
 
+      const from = page * PAGE_SIZE;
+      const to = from + PAGE_SIZE - 1;
+      query = query.range(from, to);
+
       const { data, count, error } = await query;
       if (error) throw error;
 
-      setLogs((data as QueueItem[]) || []);
+      setLogs((data as QueueLogItem[]) || []);
       setTotalLogs(count || 0);
     } catch (err) {
       console.error('Error fetching bill email queue logs:', err);
@@ -242,7 +188,6 @@ export default function BillEmailQueueManager({
     }
   }, [page, statusFilter]);
 
-  // Initial load
   useEffect(() => {
     fetchQuota();
     fetchActiveBatch();
@@ -258,7 +203,6 @@ export default function BillEmailQueueManager({
     fetchLogs();
   };
 
-  // Trigger Send New Batch
   const handleConfirmAction = async () => {
     setSending(true);
     setLastResult(null);
@@ -340,15 +284,20 @@ export default function BillEmailQueueManager({
       </CardHeader>
 
       <CardContent className="space-y-6">
-        {/* Daily Quota Counter */}
-        <div className="p-4 rounded-xl bg-muted/30 border border-border/50 space-y-3">
+        {/* Daily Quota Card */}
+        <div className="rounded-xl border border-border/60 bg-muted/30 p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Today's Daily Quota
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Daily Resend Quota
+              </span>
+              <Badge variant={quota.remaining > 20 ? 'secondary' : quota.remaining > 0 ? 'outline' : 'destructive'} className="text-xs">
+                {quota.remaining} / {quota.limit} Available Today
+              </Badge>
+            </div>
+            <span className="text-xs text-muted-foreground">
+              {quota.remaining === 0 ? 'Limit Reached' : `${quota.remaining} remaining`}
             </span>
-            <Badge variant="outline" className="font-mono text-xs">
-              {quota.remaining} / {quota.limit} Available Today
-            </Badge>
           </div>
 
           <Progress
@@ -362,76 +311,72 @@ export default function BillEmailQueueManager({
           </div>
         </div>
 
-        {/* Active Batch Banner (if continuation is waiting) */}
+        {/* Active Paused Batch Continuation Banner */}
         {activeBatch && activeBatch.queuedCount > 0 && (
-          <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <Clock className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-                <div>
-                  <h4 className="text-sm font-bold text-foreground">
-                    Active Send Batch in Queue
-                  </h4>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    <strong>{activeBatch.queuedCount}</strong> customers are waiting in queue for{' '}
-                    {activeBatch.street_name || activeBatch.estate_name || 'All Estates'} (
-                    {format(new Date(activeBatch.billing_month), 'MMMM yyyy')}).
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Scheduled for automatic 08:00 AM Lagos continuation, or send now if daily quota permits.
-                  </p>
-                </div>
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <Clock className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-semibold text-foreground">
+                  Active Batch Paused: {activeBatch.queuedCount} recipient(s) remaining
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Scope: {activeBatch.scope === 'all' ? 'All Estates' : activeBatch.street_name || activeBatch.estate_name} (Billing Month: {activeBatch.billing_month.slice(0, 7)}).
+                </p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Scheduled for automatic 08:00 AM Lagos continuation, or send now if daily quota permits.
+                </p>
               </div>
-              <Button
-                size="sm"
-                variant="default"
-                disabled={sending || quota.remaining === 0}
-                onClick={() => {
-                  setPendingAction('continue');
-                  setPasswordDialogOpen(true);
-                }}
-                className="gap-1.5 shrink-0"
-              >
-                {sending && pendingAction === 'continue' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Play className="h-3.5 w-3.5" />
-                )}
-                Continue Sending
-              </Button>
             </div>
+            <Button
+              size="sm"
+              variant="default"
+              disabled={sending || quota.remaining === 0}
+              onClick={() => {
+                setPendingAction('continue');
+                setPasswordDialogOpen(true);
+              }}
+              className="gap-1.5 shrink-0"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Continue Sending Now
+            </Button>
           </div>
         )}
 
-        {/* Batch Filters & Sender Trigger */}
-        <div className="p-4 rounded-xl bg-muted/20 border border-border/50 space-y-4">
+        {/* Batch Builder & Filters */}
+        <div className="space-y-4 pt-1">
           <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
             <Filter className="h-4 w-4 text-primary" />
-            <span>Select Billing Target</span>
+            <span>Queue New Bill Email Batch</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {/* Billing Month */}
             <div className="space-y-1.5">
               <Label className="text-xs text-muted-foreground">Billing Month</Label>
               <input
                 type="month"
                 value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                className="w-full h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                onChange={e => setSelectedMonth(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-md border border-input bg-background focus:outline-none focus:ring-2 focus:ring-primary/20"
               />
             </div>
 
-            {/* Estate Filter */}
             <div className="space-y-1.5">
               <Label className="text-xs text-muted-foreground">Estate</Label>
-              <Select value={selectedEstate} onValueChange={handleEstateChange}>
-                <SelectTrigger className="h-9 bg-background">
+              <Select
+                value={selectedEstate}
+                onValueChange={val => {
+                  setSelectedEstate(val);
+                  setSelectedStreet('all');
+                }}
+              >
+                <SelectTrigger className="text-sm">
                   <SelectValue placeholder="All Estates" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Estates</SelectItem>
-                  {estates.map((e) => (
+                  {estates.map(e => (
                     <SelectItem key={e.id} value={e.id}>
                       {e.name}
                     </SelectItem>
@@ -440,20 +385,19 @@ export default function BillEmailQueueManager({
               </Select>
             </div>
 
-            {/* Street Filter */}
             <div className="space-y-1.5">
               <Label className="text-xs text-muted-foreground">Street</Label>
               <Select
                 value={selectedStreet}
                 onValueChange={setSelectedStreet}
-                disabled={selectedEstate === 'all'}
+                disabled={selectedEstate === 'all' && availableStreets.length > 50}
               >
-                <SelectTrigger className="h-9 bg-background">
-                  <SelectValue placeholder={selectedEstate === 'all' ? 'Select an estate first' : 'All Streets'} />
+                <SelectTrigger className="text-sm">
+                  <SelectValue placeholder="All Streets" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Streets</SelectItem>
-                  {availableStreets.map((s) => (
+                  {availableStreets.map(s => (
                     <SelectItem key={s.id} value={s.id}>
                       {s.name}
                     </SelectItem>
@@ -472,48 +416,44 @@ export default function BillEmailQueueManager({
                 setPendingAction('create');
                 setPasswordDialogOpen(true);
               }}
-              disabled={sending || !selectedMonth}
-              className="gap-2 w-full sm:w-auto h-9"
+              disabled={sending}
+              className="gap-2 w-full sm:w-auto"
             >
-              {sending && pendingAction === 'create' ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Processing Queue...
-                </>
-              ) : (
-                <>
-                  <Send className="h-4 w-4" />
-                  Queue &amp; Send Bill Emails
-                </>
-              )}
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              Queue & Send Bill Emails
             </Button>
           </div>
         </div>
 
-        {/* Execution Result Feedback Banner */}
+        {/* Execution Summary Banner */}
         {lastResult && (
-          <div className="p-4 rounded-xl bg-primary/10 border border-primary/20 space-y-2">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-primary" />
-              <h4 className="text-sm font-bold text-primary">Batch Operation Summary</h4>
+          <div className="rounded-xl border border-border/80 bg-muted/40 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+              <span>Batch Execution Summary</span>
             </div>
-            <div className="grid grid-cols-3 gap-2 text-xs">
-              <div className="p-2 rounded-lg bg-background/60">
-                <span className="text-muted-foreground block">Sent</span>
-                <span className="text-base font-bold text-primary">{lastResult.sentCount}</span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div className="p-2 rounded bg-background/50 border border-border/50">
+                <span className="text-muted-foreground">Sent:</span>{' '}
+                <span className="font-bold text-foreground">{lastResult.sentCount}</span>
               </div>
-              <div className="p-2 rounded-lg bg-background/60">
-                <span className="text-muted-foreground block">Failed</span>
-                <span className="text-base font-bold text-destructive">{lastResult.failedCount}</span>
+              <div className="p-2 rounded bg-background/50 border border-border/50">
+                <span className="text-muted-foreground">Queued for Tomorrow:</span>{' '}
+                <span className="font-bold text-foreground">{lastResult.queuedRemaining}</span>
               </div>
-              <div className="p-2 rounded-lg bg-background/60">
-                <span className="text-muted-foreground block">Queued For Later</span>
-                <span className="text-base font-bold text-amber-500">{lastResult.queuedRemaining}</span>
+              <div className="p-2 rounded bg-background/50 border border-border/50">
+                <span className="text-muted-foreground">Failed:</span>{' '}
+                <span className="font-bold text-foreground">{lastResult.failedCount}</span>
+              </div>
+              <div className="p-2 rounded bg-background/50 border border-border/50">
+                <span className="text-muted-foreground">Remaining Quota:</span>{' '}
+                <span className="font-bold text-foreground">{lastResult.quota?.remaining}</span>
               </div>
             </div>
             {lastResult.stoppedReason === 'daily_limit' && (
-              <p className="text-xs text-amber-500 pt-1">
-                Daily limit reached. Remaining recipients queued for automatic 08:00 AM Lagos continuation.
+              <p className="text-xs text-amber-500 mt-1 flex items-center gap-1.5">
+                <AlertCircle className="h-3.5 w-3.5" />
+                Daily limit reached. Remaining recipients queued for automatic continuation tomorrow at 08:00 AM Lagos.
               </p>
             )}
           </div>
@@ -521,20 +461,14 @@ export default function BillEmailQueueManager({
 
         {/* 5-Item Paginated Send Log */}
         <div className="space-y-3 pt-2">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <h4 className="text-sm font-bold flex items-center gap-2">
-              <RotateCcw className="h-4 w-4 text-muted-foreground" />
-              Bill Email Send Log
-            </h4>
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h4 className="text-sm font-semibold text-foreground">Bill Email Send Audit Log</h4>
+              <p className="text-xs text-muted-foreground">Track delivery status, scheduled queue, and bounce reasons</p>
+            </div>
             <div className="flex items-center gap-2">
-              <Select
-                value={statusFilter}
-                onValueChange={(v) => {
-                  setStatusFilter(v as any);
-                  setPage(0);
-                }}
-              >
-                <SelectTrigger className="h-8 text-xs w-[130px] bg-background">
+              <Select value={statusFilter} onValueChange={(val: any) => { setStatusFilter(val); setPage(0); }}>
+                <SelectTrigger className="h-8 text-xs w-[110px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -547,25 +481,25 @@ export default function BillEmailQueueManager({
             </div>
           </div>
 
-          <div className="rounded-xl border border-border/50 overflow-hidden bg-background">
+          <div className="rounded-lg border border-border/60 overflow-hidden bg-background">
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-muted/40 text-muted-foreground font-semibold border-b border-border/50">
+              <table className="w-full text-xs">
+                <thead className="bg-muted/50 border-b border-border/60">
                   <tr>
-                    <th className="py-2.5 px-3">Date</th>
-                    <th className="py-2.5 px-3">Customer</th>
-                    <th className="py-2.5 px-3">Email</th>
-                    <th className="py-2.5 px-3">Address</th>
-                    <th className="py-2.5 px-3">Reference / Due</th>
-                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3 text-left font-semibold text-muted-foreground">Date</th>
+                    <th className="py-2.5 px-3 text-left font-semibold text-muted-foreground">Customer</th>
+                    <th className="py-2.5 px-3 text-left font-semibold text-muted-foreground">Email</th>
+                    <th className="py-2.5 px-3 text-left font-semibold text-muted-foreground">Address</th>
+                    <th className="py-2.5 px-3 text-left font-semibold text-muted-foreground">Bill Ref / Due</th>
+                    <th className="py-2.5 px-3 text-left font-semibold text-muted-foreground">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/40">
                   {loadingLogs ? (
                     <tr>
                       <td colSpan={6} className="text-center py-8 text-muted-foreground">
-                        <Loader2 className="h-5 w-5 animate-spin mx-auto mb-2" />
-                        Loading send log...
+                        <Loader2 className="h-4 w-4 animate-spin mx-auto mb-1" />
+                        Loading send records...
                       </td>
                     </tr>
                   ) : logs.length === 0 ? (
@@ -575,47 +509,47 @@ export default function BillEmailQueueManager({
                       </td>
                     </tr>
                   ) : (
-                    logs.map((row) => (
-                      <tr key={row.id} className="hover:bg-muted/20 transition-colors">
+                    logs.map(log => (
+                      <tr key={log.id} className="hover:bg-muted/20 transition-colors">
                         <td className="py-2.5 px-3 whitespace-nowrap text-muted-foreground">
-                          {row.sent_at
-                            ? format(new Date(row.sent_at), 'dd MMM yyyy, HH:mm')
-                            : format(new Date(row.created_at), 'dd MMM yyyy, HH:mm')}
+                          {log.sent_at
+                            ? format(new Date(log.sent_at), 'dd MMM yyyy HH:mm')
+                            : format(new Date(log.created_at), 'dd MMM yyyy')}
                         </td>
                         <td className="py-2.5 px-3 font-medium text-foreground">
-                          {row.customer_name}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono text-muted-foreground">
-                          {row.customer_email || 'No email on file'}
+                          {log.customer_name}
                         </td>
                         <td className="py-2.5 px-3 text-muted-foreground">
-                          {[row.house_number, row.street_name, row.estate_name]
+                          {log.customer_email || <span className="text-amber-500 italic">No email</span>}
+                        </td>
+                        <td className="py-2.5 px-3 text-muted-foreground">
+                          {[log.house_number ? `#${log.house_number}` : null, log.street_name, log.estate_name]
                             .filter(Boolean)
                             .join(', ') || 'N/A'}
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
-                          <span className="font-mono text-muted-foreground block">{row.bill_reference}</span>
-                          <span className="font-bold text-foreground">₦{Number(row.amount_due).toLocaleString()}</span>
+                          <span className="font-mono text-[11px] block">{log.bill_reference}</span>
+                          <span className="text-muted-foreground">₦{Number(log.amount_due).toLocaleString()}</span>
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
-                          {row.status === 'sent' && (
-                            <Badge variant="outline" className="bg-primary/10 text-primary border-primary/20 text-[10px]">
+                          {log.status === 'sent' && (
+                            <Badge variant="outline" className="border-emerald-500/30 text-emerald-600 bg-emerald-50/50 dark:bg-emerald-950/20 text-[10px]">
                               Sent
                             </Badge>
                           )}
-                          {row.status === 'queued' && (
-                            <Badge variant="outline" className="bg-amber-500/10 text-amber-500 border-amber-500/20 text-[10px]">
-                              Queued
+                          {log.status === 'queued' && (
+                            <Badge variant="outline" className="border-amber-500/30 text-amber-600 bg-amber-50/50 dark:bg-amber-950/20 text-[10px]">
+                              Queued ({log.scheduled_date})
                             </Badge>
                           )}
-                          {row.status === 'failed' && (
-                            <div className="flex flex-col">
-                              <Badge variant="outline" className="bg-destructive/10 text-destructive border-destructive/20 text-[10px] w-fit">
+                          {log.status === 'failed' && (
+                            <div>
+                              <Badge variant="destructive" className="text-[10px]">
                                 Failed
                               </Badge>
-                              {row.fail_reason && (
-                                <span className="text-[10px] text-muted-foreground mt-0.5 max-w-[150px] truncate" title={row.fail_reason}>
-                                  {row.fail_reason}
+                              {log.fail_reason && (
+                                <span className="block text-[10px] text-destructive/80 mt-0.5 max-w-[140px] truncate" title={log.fail_reason}>
+                                  {log.fail_reason}
                                 </span>
                               )}
                             </div>
@@ -628,26 +562,18 @@ export default function BillEmailQueueManager({
               </table>
             </div>
 
-            {/* Standard 5-Item Pagination */}
-            {totalPages > 1 && (
-              <div className="p-3 border-t border-border/50">
-                <TablePagination
-                  page={page}
-                  totalPages={totalPages}
-                  totalItems={totalLogs}
-                  startIndex={startIndex}
-                  endIndex={endIndex}
-                  onPage={setPage}
-                  hasNext={page < totalPages - 1}
-                  hasPrev={page > 0}
-                />
-              </div>
-            )}
+            <TablePagination
+              currentPage={page}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              totalItems={totalLogs}
+              startIndex={startIndex}
+              endIndex={endIndex}
+            />
           </div>
         </div>
       </CardContent>
 
-      {/* Admin Password Confirmation Dialog */}
       <PasswordConfirmDialog
         open={passwordDialogOpen}
         onOpenChange={setPasswordDialogOpen}
@@ -656,10 +582,9 @@ export default function BillEmailQueueManager({
         description={
           pendingAction === 'continue'
             ? 'Enter your admin password to continue sending queued bill emails under today\'s quota.'
-            : `Enter your admin password to process and queue bill statement emails for ${format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}.`
+            : `Enter your admin password to process and queue bill statement emails for ${selectedMonth}.`
         }
         confirmText={pendingAction === 'continue' ? 'Continue Batch' : 'Send Emails'}
-        variant="primary"
       />
     </Card>
   );
