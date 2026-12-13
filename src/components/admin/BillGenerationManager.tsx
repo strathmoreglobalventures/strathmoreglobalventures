@@ -1,4 +1,3 @@
-import BillEmailQueueManager from './BillEmailQueueManager';
 import { useState, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
@@ -24,13 +23,11 @@ import {
   ArrowRight,
   Mail,
   Send,
-  X,
 } from 'lucide-react';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { motion, AnimatePresence } from 'framer-motion';
 import { format, startOfMonth } from 'date-fns';
 import PasswordConfirmDialog from '@/components/PasswordConfirmDialog';
-import { sanitizeUserFacingError, sanitizeCustomerReason } from '@/lib/errorSanitizer';
+import BillEmailQueueManager from './BillEmailQueueManager';
 
 const WhatsAppIcon = ({ className }: { className?: string }) => (
   <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
@@ -56,22 +53,6 @@ interface BillGenerationResult {
   totalCustomers: number;
   processedCustomers: number;
   errors?: string[];
-}
-
-interface CustomerEmailResult {
-  customerName: string;
-  email: string | null;
-  status: 'sent' | 'skipped';
-  reason?: string;
-  billingPeriod?: string;
-  amount?: number;
-}
-
-interface EmailResult {
-  emailsSent: number;
-  emailsFailed: number;
-  errors?: string[];
-  customerResults?: CustomerEmailResult[];
 }
 
 interface WhatsAppResult {
@@ -108,123 +89,160 @@ interface BillGenerationManagerProps {
   }>;
 }
 
-export const BillGenerationManager = ({
+const BillGenerationManager = ({
   customerCount,
   onBillsGenerated,
-  customers = [],
-  housingNumbers = [],
-  streets = [],
-  estates = [],
+  customers: propCustomers,
+  housingNumbers: propHousing,
+  streets: propStreets,
+  estates: propEstates,
 }: BillGenerationManagerProps) => {
   const { user } = useAuth();
-  const [selectedMonth, setSelectedMonth] = useState<string>(
-    format(startOfMonth(new Date()), 'yyyy-MM')
-  );
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const now = format(new Date(), 'yyyy-MM');
+    return now >= '2026-02' ? now : '2026-02';
+  });
   const [generating, setGenerating] = useState(false);
-  const [result, setResult] = useState<BillGenerationResult | null>(null);
-  const [sendingEmails, setSendingEmails] = useState(false);
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
-  const [emailResult, setEmailResult] = useState<EmailResult | null>(null);
-  const [whatsAppResult, setWhatsAppResult] = useState<WhatsAppResult | null>(null);
-  const [showEmailResults, setShowEmailResults] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
-  const [emailPasswordDialogOpen, setEmailPasswordDialogOpen] = useState(false);
   const [whatsAppPasswordDialogOpen, setWhatsAppPasswordDialogOpen] = useState(false);
-  const [emailSendMode, setEmailSendMode] = useState<'all' | 'unsent_only'>('all');
+  const [result, setResult] = useState<BillGenerationResult | null>(null);
+  const [whatsAppResult, setWhatsAppResult] = useState<WhatsAppResult | null>(null);
   const [currentRunId, setCurrentRunId] = useState<string | null>(null);
-  const [historicalSummary, setHistoricalSummary] = useState<any[]>([]);
+  const [billSummary, setBillSummary] = useState({
+    totalOutstanding: 0,
+    totalArrears: 0,
+    unpaidCount: 0,
+    paidCount: 0,
+  });
+  const [showUnpaidList, setShowUnpaidList] = useState(false);
+  const [unpaidCustomerBills, setUnpaidCustomerBills] = useState<
+    Array<CustomerBill & { customer_name: string; customer_unique_id: number; address: string }>
+  >([]);
 
   useEffect(() => {
-    loadHistoricalSummary();
+    fetchBillSummary();
   }, []);
 
-  const loadHistoricalSummary = async () => {
+  const fetchBillSummary = async () => {
     try {
-      const { data, error } = await supabase
+      const { data: bills, error } = await supabase
         .from('customer_bills')
-        .select('billing_month, status, amount, paid_amount');
+        .select('*')
+        .order('billing_month', { ascending: false });
 
       if (error) throw error;
 
-      const grouped: { [key: string]: any } = {};
-      (data || []).forEach((b) => {
-        const m = b.billing_month.slice(0, 7);
-        if (!grouped[m]) {
-          grouped[m] = { month: m, totalBilled: 0, totalPaid: 0, count: 0, paidCount: 0 };
-        }
-        grouped[m].totalBilled += Number(b.amount || 0);
-        grouped[m].totalPaid += Number(b.paid_amount || 0);
-        grouped[m].count++;
-        if (b.status === 'paid') grouped[m].paidCount++;
+      const typedBills = (bills || []) as CustomerBill[];
+      const currentMonth = format(startOfMonth(new Date()), 'yyyy-MM-dd');
+
+      const unpaidBills = typedBills.filter((b) => b.status !== 'paid');
+      const paidBills = typedBills.filter((b) => b.status === 'paid');
+      const totalOutstanding = unpaidBills.reduce(
+        (sum, b) => sum + (Number(b.amount) - Number(b.paid_amount)),
+        0
+      );
+
+      const arrearsBills = unpaidBills.filter((b) => b.billing_month < currentMonth);
+      const totalArrears = arrearsBills.reduce(
+        (sum, b) => sum + (Number(b.amount) - Number(b.paid_amount)),
+        0
+      );
+
+      setBillSummary({
+        totalOutstanding,
+        totalArrears,
+        unpaidCount: unpaidBills.length,
+        paidCount: paidBills.length,
       });
 
-      setHistoricalSummary(Object.values(grouped).sort((a, b) => b.month.localeCompare(a.month)));
-    } catch (err) {
-      console.error('Failed to load historical summary', err);
+      if (propCustomers && propHousing && propStreets && propEstates) {
+        const enriched = unpaidBills.map((bill) => {
+          const cust = propCustomers.find((c) => c.id === bill.customer_id);
+          const housing = cust ? propHousing.find((h) => h.id === cust.housing_number_id) : null;
+          const street = housing ? propStreets.find((s) => s.id === housing.street_id) : null;
+          const estate = street ? propEstates.find((e) => e.id === street.estate_id) : null;
+          const address = housing
+            ? `No ${housing.number}, ${street?.name || ''} St, ${estate?.name || ''} estate`
+            : 'N/A';
+          return {
+            ...bill,
+            customer_name: cust?.full_name || 'Unknown',
+            customer_unique_id: cust?.unique_id || 0,
+            address,
+          };
+        });
+        enriched.sort(
+          (a, b) =>
+            Number(b.amount) - Number(b.paid_amount) - (Number(a.amount) - Number(a.paid_amount))
+        );
+        setUnpaidCustomerBills(enriched);
+      }
+    } catch (error) {
+      console.error('Error fetching bill summary:', error);
     }
   };
 
-  const handleGenerateBills = async () => {
+  const handleGenerateBills = async (force = false) => {
+    setPasswordDialogOpen(false);
     setGenerating(true);
     setResult(null);
-    setEmailResult(null);
     setWhatsAppResult(null);
+    setCurrentRunId(null);
 
     try {
       const { data, error } = await supabase.functions.invoke('generate-monthly-bills', {
-        body: { billingMonth: selectedMonth },
+        body: { billingMonth: selectedMonth, force },
       });
 
       if (error) throw error;
       if (data?.error) throw new Error(data.error);
 
       setResult(data);
-      if (data.runId) setCurrentRunId(data.runId);
-      toast.success(
-        `Bills generated for ${format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}! ${data.billsCreated} created, ${data.billsUpdated} updated.`
-      );
-      loadHistoricalSummary();
-      if (onBillsGenerated) onBillsGenerated();
+
+      if (data.alreadyGenerated) {
+        toast.info(
+          `Bills for ${format(new Date(selectedMonth + '-01'), 'MMMM yyyy')} were already generated (${data.existingBills} bills). No duplicates created.`,
+          {
+            action: {
+              label: 'Regenerate',
+              onClick: () => handleGenerateBills(true),
+            },
+          }
+        );
+        await fetchBillSummary();
+        onBillsGenerated?.();
+        return;
+      }
+
+      if (user) {
+        const { data: runData, error: runError } = await supabase
+          .from('bill_generation_runs')
+          .insert({
+            billing_month: `${selectedMonth}-01`,
+            bills_created: data.billsCreated,
+            bills_updated: data.billsUpdated,
+            bills_skipped: data.billsSkipped,
+            total_amount: data.totalAmount,
+            total_customers: data.totalCustomers,
+            generated_by: user.id,
+          })
+          .select('id')
+          .single();
+
+        if (!runError && runData) {
+          setCurrentRunId(runData.id);
+        }
+      }
+
+      toast.success(`Bills generated! ${data.billsCreated} created, ${data.billsUpdated} updated`);
+      await fetchBillSummary();
+      onBillsGenerated?.();
     } catch (error) {
       console.error('Error generating bills:', error);
-      toast.error(sanitizeUserFacingError(error, 'Failed to generate bills. Please try again.'));
+      toast.error(error instanceof Error ? error.message : 'Failed to generate bills');
     } finally {
       setGenerating(false);
-    }
-  };
-
-  const handleSendEmails = async () => {
-    setSendingEmails(true);
-    setEmailResult(null);
-
-    try {
-      const { data, error } = await supabase.functions.invoke('send-bulk-bill-emails', {
-        body: {
-          billingMonth: selectedMonth,
-          runId: currentRunId,
-          sendMode: emailSendMode,
-        },
-      });
-
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-
-      const delivered = data.sentCount ?? data.emailsSent ?? 0;
-      const failed = data.failedCount ?? data.emailsFailed ?? 0;
-
-      setEmailResult({
-        emailsSent: delivered,
-        emailsFailed: failed,
-        errors: data.errors || [],
-        customerResults: data.customerResults || [],
-      });
-      setShowEmailResults(true);
-      toast.success(`Email dispatch complete: ${delivered} delivered, ${failed} skipped or queued.`);
-    } catch (error) {
-      console.error('Error sending emails:', error);
-      toast.error(sanitizeUserFacingError(error, 'Failed to dispatch bill emails. Please try again.'));
-    } finally {
-      setSendingEmails(false);
     }
   };
 
@@ -244,10 +262,12 @@ export const BillGenerationManager = ({
       if (data?.error) throw new Error(data.error);
 
       setWhatsAppResult(data);
-      toast.success(`WhatsApp notifications queued: ${data.messagesSent} processed.`);
+      toast.success(
+        `WhatsApp notifications logged! ${data.messagesSent} queued, ${data.messagesFailed} failed`
+      );
     } catch (error) {
       console.error('Error sending WhatsApp:', error);
-      toast.error(sanitizeUserFacingError(error, 'Failed to send WhatsApp notifications. Please try again.'));
+      toast.error(error instanceof Error ? error.message : 'Failed to send WhatsApp notifications');
     } finally {
       setSendingWhatsApp(false);
     }
@@ -272,33 +292,148 @@ export const BillGenerationManager = ({
         confirmText="Generate Bills"
       />
       <PasswordConfirmDialog
-        open={emailPasswordDialogOpen}
-        onOpenChange={setEmailPasswordDialogOpen}
-        onConfirm={handleSendEmails}
-        title="Confirm Email Notifications"
-        description={`You are about to send bill statements to customers for ${format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}. This action requires password confirmation.`}
-        confirmText="Send Emails"
-      />
-      <PasswordConfirmDialog
         open={whatsAppPasswordDialogOpen}
         onOpenChange={setWhatsAppPasswordDialogOpen}
         onConfirm={handleSendWhatsApp}
         title="Confirm WhatsApp Notifications"
-        description={`You are about to queue WhatsApp bill statements for ${format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}. This action requires password confirmation.`}
+        description={`You are about to send WhatsApp bill notifications to all customers with unpaid bills for ${format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}. This action requires password confirmation.`}
         confirmText="Send WhatsApp"
       />
 
-      <Card className="border-border/50 bg-card/50 backdrop-blur-sm shadow-sm">
+      <Card className="glass border-border/50">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+          <CardTitle className="flex items-center gap-2 font-display">
             <Calculator className="h-5 w-5 text-primary" />
-            Monthly Bill Generation & Dispatch
+            Monthly Bill Generation
           </CardTitle>
           <CardDescription>
-            Generate monthly billing statements and dispatch notices across customers
+            Generate monthly bills for all customers based on property pricing
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
+          {/* Summary Stats */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="p-3 rounded-xl bg-primary/10 border border-primary/20"
+            >
+              <div className="flex items-center gap-2 text-primary mb-1">
+                <Users className="h-4 w-4" />
+                <span className="text-xs font-medium">Total Customers</span>
+              </div>
+              <p className="text-xl font-bold">{customerCount}</p>
+            </motion.div>
+
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.05 }}
+              className="p-3 rounded-xl bg-accent/10 border border-accent/20"
+            >
+              <div className="flex items-center gap-2 text-accent mb-1">
+                <DollarSign className="h-4 w-4" />
+                <span className="text-xs font-medium">Outstanding</span>
+              </div>
+              <p className="text-xl font-bold">₦{billSummary.totalOutstanding.toLocaleString()}</p>
+            </motion.div>
+
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.1 }}
+              className={`p-3 rounded-xl ${
+                billSummary.totalArrears > 0
+                  ? 'bg-destructive/10 border border-destructive/20'
+                  : 'bg-muted/30 border border-border/50'
+              }`}
+            >
+              <div
+                className={`flex items-center gap-2 mb-1 ${
+                  billSummary.totalArrears > 0 ? 'text-destructive' : 'text-muted-foreground'
+                }`}
+              >
+                <TrendingUp className="h-4 w-4" />
+                <span className="text-xs font-medium">Net Arrears</span>
+              </div>
+              <p
+                className={`text-xl font-bold ${billSummary.totalArrears > 0 ? 'text-destructive' : ''}`}
+              >
+                ₦{billSummary.totalArrears.toLocaleString()}
+              </p>
+            </motion.div>
+
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.15 }}
+              className="p-3 rounded-xl bg-muted/30 border border-border/50 cursor-pointer hover:bg-muted/50 transition-colors"
+              onClick={() => setShowUnpaidList(!showUnpaidList)}
+            >
+              <div className="flex items-center gap-2 text-muted-foreground mb-1">
+                <FileText className="h-4 w-4" />
+                <span className="text-xs font-medium">Unpaid Bills</span>
+                <span className="text-[10px] ml-auto text-primary">
+                  {showUnpaidList ? '▲ Hide' : '▼ View'}
+                </span>
+              </div>
+              <p className="text-xl font-bold">{billSummary.unpaidCount}</p>
+            </motion.div>
+          </div>
+
+          {/* Unpaid Bills Customer List */}
+          <AnimatePresence>
+            {showUnpaidList && unpaidCustomerBills.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                className="rounded-xl border border-border/50 overflow-hidden"
+              >
+                <div className="p-3 bg-muted/20 border-b border-border/50 flex items-center justify-between">
+                  <h4 className="text-sm font-semibold flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-destructive" />
+                    Customers with Unpaid Bills ({unpaidCustomerBills.length})
+                  </h4>
+                </div>
+                <div className="max-h-80 overflow-y-auto divide-y divide-border/30">
+                  {unpaidCustomerBills.map((bill) => (
+                    <div key={bill.id} className="p-3 hover:bg-muted/30 transition-colors">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Badge variant="outline" className="text-[10px] font-mono">
+                              {bill.customer_unique_id.toString().padStart(5, '0')}
+                            </Badge>
+                            <span className="text-sm font-medium truncate">{bill.customer_name}</span>
+                          </div>
+                          <p className="text-[10px] text-muted-foreground mt-0.5">📍 {bill.address}</p>
+                          <p className="text-[10px] text-muted-foreground">
+                            Bill: {format(new Date(bill.billing_month), 'MMMM yyyy')} • Due:{' '}
+                            {format(new Date(bill.due_date), 'MMM d, yyyy')}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-sm font-bold text-destructive">
+                            ₦{(Number(bill.amount) - Number(bill.paid_amount)).toLocaleString()}
+                          </p>
+                          {Number(bill.paid_amount) > 0 && (
+                            <p className="text-[10px] text-muted-foreground">
+                              Paid: ₦{Number(bill.paid_amount).toLocaleString()} of ₦
+                              {Number(bill.amount).toLocaleString()}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <Separator className="bg-border/50" />
+
           {/* Month Selection */}
           <div className="space-y-3">
             <Label htmlFor="billing-month" className="flex items-center gap-2">
@@ -318,14 +453,14 @@ export const BillGenerationManager = ({
                 }
                 setSelectedMonth(v);
                 setResult(null);
-                setEmailResult(null);
                 setWhatsAppResult(null);
                 setCurrentRunId(null);
               }}
               className="max-w-xs bg-muted/30 border-border/50"
             />
             <p className="text-xs text-muted-foreground">
-              Bills will be generated for {format(new Date(selectedMonth + '-01'), 'MMMM yyyy')} with due date on the 15th
+              Bills will be generated for {format(new Date(selectedMonth + '-01'), 'MMMM yyyy')} with
+              due date on the 15th
             </p>
           </div>
 
@@ -371,8 +506,8 @@ export const BillGenerationManager = ({
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
                     <div>
-                      <p className="text-muted-foreground">New Bills</p>
-                      <p className="font-bold text-lg">{result.billsCreated}</p>
+                      <p className="text-muted-foreground">Created</p>
+                      <p className="font-bold text-lg text-accent">{result.billsCreated}</p>
                     </div>
                     <div>
                       <p className="text-muted-foreground">Updated</p>
@@ -380,11 +515,17 @@ export const BillGenerationManager = ({
                     </div>
                     <div>
                       <p className="text-muted-foreground">Skipped</p>
-                      <p className="font-bold text-lg">{result.billsSkipped}</p>
+                      <p
+                        className={`font-bold text-lg ${result.billsSkipped > 0 ? 'text-amber-500' : ''}`}
+                      >
+                        {result.billsSkipped}
+                      </p>
                     </div>
                     <div>
-                      <p className="text-muted-foreground">Total Billed</p>
-                      <p className="font-bold text-lg text-accent">₦{result.totalAmount.toLocaleString()}</p>
+                      <p className="text-muted-foreground">Total Amount</p>
+                      <p className="font-bold text-lg text-accent">
+                        ₦{result.totalAmount.toLocaleString()}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -394,13 +535,16 @@ export const BillGenerationManager = ({
                     <div className="flex items-center gap-2 mb-2">
                       <AlertTriangle className="h-5 w-5 text-destructive" />
                       <span className="font-medium text-destructive">
-                        {result.errors.length} Notice{result.errors.length > 1 ? 's' : ''}
+                        {result.errors.length} Error{result.errors.length > 1 ? 's' : ''} Occurred
                       </span>
                     </div>
                     <ul className="text-sm text-muted-foreground space-y-1">
                       {result.errors.slice(0, 5).map((err, i) => (
-                        <li key={i}>• {sanitizeUserFacingError(err)}</li>
+                        <li key={i}>• {err}</li>
                       ))}
+                      {result.errors.length > 5 && (
+                        <li>...and {result.errors.length - 5} more</li>
+                      )}
                     </ul>
                   </div>
                 )}
@@ -417,98 +561,22 @@ export const BillGenerationManager = ({
               Send Bill Notifications for {format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}
             </h4>
 
-            {/* Send Email Notifications */}
-            <div className="p-4 rounded-xl bg-muted/20 border border-border/50 space-y-3">
-              <div className="flex items-center gap-3 mb-1">
-                <Mail className="h-5 w-5 text-primary" />
-                <div>
-                  <h4 className="font-bold">Send Bill Statements via Email</h4>
-                  <p className="text-xs text-muted-foreground">
-                    Send email notifications from bills@sgvnigeria.com to customers with unpaid bills
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs text-muted-foreground">Send Mode</Label>
-                <Select value={emailSendMode} onValueChange={(v) => setEmailSendMode(v as 'all' | 'unsent_only')}>
-                  <SelectTrigger className="bg-muted/30 border-border/50">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">Send to all customers with unpaid bills</SelectItem>
-                    <SelectItem value="unsent_only">Send only to those not yet emailed this month</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <Button
-                onClick={() => setEmailPasswordDialogOpen(true)}
-                disabled={sendingEmails || !selectedMonth}
-                className="w-full gap-2 h-10"
-                variant="outline"
-              >
-                {sendingEmails ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Sending Emails...
-                  </>
-                ) : (
-                  <>
-                    <Send className="h-4 w-4" />
-                    {emailSendMode === 'unsent_only' ? 'Send to Unsent Customers' : 'Send to All Customers'}
-                  </>
-                )}
-              </Button>
-            </div>
-
-            {/* Email Result */}
-            <AnimatePresence>
-              {emailResult && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  className="p-4 rounded-xl bg-primary/10 border border-primary/30"
-                >
-                  <div className="flex items-center gap-3 mb-3">
-                    <Mail className="h-5 w-5 text-primary" />
-                    <h4 className="font-bold text-primary">Email Dispatch Summary</h4>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 text-sm">
-                    <div>
-                      <p className="text-muted-foreground">Delivered</p>
-                      <p className="font-bold text-lg text-accent">{emailResult.emailsSent}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Failed / Queued</p>
-                      <p className={`font-bold text-lg ${emailResult.emailsFailed > 0 ? 'text-destructive' : ''}`}>
-                        {emailResult.emailsFailed}
-                      </p>
-                    </div>
-                  </div>
-                  {emailResult.errors && emailResult.errors.length > 0 && (
-                    <div className="mt-3 text-sm text-muted-foreground space-y-1">
-                      {emailResult.errors.slice(0, 3).map((err, i) => (
-                        <p key={i} className="text-xs">• {sanitizeUserFacingError(err)}</p>
-                      ))}
-                      {emailResult.errors.length > 3 && (
-                        <p className="text-xs">...and {emailResult.errors.length - 3} more</p>
-                      )}
-                    </div>
-                  )}
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {/* Bill Email Queue & Quota System */}
+            <BillEmailQueueManager
+              estates={propEstates}
+              streets={propStreets}
+              defaultMonth={selectedMonth}
+            />
 
             {/* Send WhatsApp Notifications */}
-            <div className="p-4 rounded-xl bg-muted/20 border border-border/50 space-y-3">
-              <div className="flex items-center gap-3 mb-1">
+            <div className="p-4 rounded-xl bg-muted/20 border border-border/50">
+              <div className="flex items-center gap-3 mb-3">
                 <WhatsAppIcon className="h-5 w-5 text-accent" />
                 <div>
-                  <h4 className="font-bold">Send Bill Notices via WhatsApp</h4>
+                  <h4 className="font-bold">Send Bill Notifications via WhatsApp</h4>
                   <p className="text-xs text-muted-foreground">
-                    Send WhatsApp notifications to customers with active WhatsApp numbers
+                    Queue WhatsApp notifications to all customers with unpaid bills for{' '}
+                    {format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}
                   </p>
                 </div>
               </div>
@@ -522,89 +590,68 @@ export const BillGenerationManager = ({
                 {sendingWhatsApp ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Sending WhatsApp Notices...
+                    Sending WhatsApp Notifications...
                   </>
                 ) : (
                   <>
-                    <Send className="h-4 w-4" />
+                    <WhatsAppIcon className="h-4 w-4" />
                     Send WhatsApp Notifications
                   </>
                 )}
               </Button>
             </div>
+
+            {/* WhatsApp Result */}
+            <AnimatePresence>
+              {whatsAppResult && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="p-4 rounded-xl bg-accent/10 border border-accent/30"
+                >
+                  <div className="flex items-center gap-3 mb-3">
+                    <WhatsAppIcon className="h-5 w-5 text-accent" />
+                    <h4 className="font-bold text-accent">WhatsApp Notifications Queued</h4>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <p className="text-muted-foreground">Queued</p>
+                      <p className="font-bold text-lg text-accent">
+                        {whatsAppResult.messagesSent}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Failed</p>
+                      <p
+                        className={`font-bold text-lg ${
+                          whatsAppResult.messagesFailed > 0 ? 'text-destructive' : ''
+                        }`}
+                      >
+                        {whatsAppResult.messagesFailed}
+                      </p>
+                    </div>
+                  </div>
+                  {whatsAppResult.errors && whatsAppResult.errors.length > 0 && (
+                    <div className="mt-3 text-sm text-muted-foreground">
+                      {whatsAppResult.errors.slice(0, 3).map((err, i) => (
+                        <p key={i} className="text-xs">
+                          • {err}
+                        </p>
+                      ))}
+                      {whatsAppResult.errors.length > 3 && (
+                        <p className="text-xs">
+                          ...and {whatsAppResult.errors.length - 3} more
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         </CardContent>
       </Card>
-
-      {/* Results Dialog */}
-      <Dialog open={showEmailResults} onOpenChange={setShowEmailResults}>
-        <DialogContent className="sm:max-w-lg max-h-[85vh] flex flex-col">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Mail className="h-5 w-5 text-primary" />
-              Email Notification Results
-            </DialogTitle>
-            {emailResult?.customerResults && (
-              <DialogDescription>
-                <span className="text-accent font-semibold">
-                  {emailResult.customerResults.filter((r) => r.status === 'sent').length} Sent
-                </span>
-                {' · '}
-                <span className="text-amber-500 font-semibold">
-                  {emailResult.customerResults.filter((r) => r.status === 'skipped').length} Skipped
-                </span>
-              </DialogDescription>
-            )}
-          </DialogHeader>
-          <ScrollArea className="flex-1 max-h-[60vh] pr-2">
-            <div className="space-y-2">
-              {emailResult?.customerResults?.map((cr, i) => (
-                <div
-                  key={i}
-                  className={`p-3 rounded-lg border ${
-                    cr.status === 'sent'
-                      ? 'bg-accent/5 border-accent/20'
-                      : 'bg-amber-500/5 border-amber-500/20'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">{cr.customerName}</p>
-                      {cr.email && (
-                        <p className="text-xs text-muted-foreground truncate">{cr.email}</p>
-                      )}
-                    </div>
-                    <Badge
-                      className={`shrink-0 text-[10px] ${
-                        cr.status === 'sent'
-                          ? 'bg-accent/20 text-accent border-accent/30'
-                          : 'bg-amber-500/20 text-amber-600 border-amber-500/30'
-                      }`}
-                    >
-                      {cr.status === 'sent' ? 'Sent' : 'Skipped'}
-                    </Badge>
-                  </div>
-                  {cr.status === 'sent' && cr.billingPeriod && (
-                    <p className="text-xs text-muted-foreground mt-1">
-                      {cr.billingPeriod} · ₦{cr.amount?.toLocaleString()}
-                    </p>
-                  )}
-                  {cr.status === 'skipped' && cr.reason && (
-                    <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
-                      {sanitizeCustomerReason(cr.reason)}
-                    </p>
-                  )}
-                </div>
-              ))}
-            </div>
-          </ScrollArea>
-          <div className="pt-3 border-t border-border/50">
-            <Button onClick={() => setShowEmailResults(false)} className="w-full" variant="outline">
-              Close
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
     </>
   );
 };
