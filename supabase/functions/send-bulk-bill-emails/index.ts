@@ -53,6 +53,17 @@ function isDailyLimitError(message: string): boolean {
   );
 }
 
+function isDomainOrAuthError(message: string): boolean {
+  const m = (message || "").toLowerCase();
+  return (
+    m.includes("domain") ||
+    m.includes("api key") ||
+    m.includes("unauthorized") ||
+    m.includes("forbidden") ||
+    m.includes("not verified")
+  );
+}
+
 function buildEmailHtml(
   customer: any,
   currentCharge: number,
@@ -148,8 +159,7 @@ function buildEmailHtml(
           </td></tr>
           <tr><td style="text-align:center;padding:14px;background-color:#fff;border-radius:0 0 12px 12px;border-top:1px solid #e5e7eb;">
             <img src="${STORAGE_BASE}/sgv-logo.jpg" alt="SGV" width="26" height="26" style="width:26px;height:26px;border-radius:50%;display:inline-block;" />
-            <p style="margin:6px 0 0;font-size:11px;color:#6b7280;font-weight:600;">Strathmore Global Ventures</p>
-            <p style="margin:4px 0 0;font-size:10px;color:#9ca3af;">&copy; ${new Date().getFullYear()} SGV &middot; In partnership with LAWMA</p>
+            <p style="margin:4px 0 0;font-size:10px;color:#9ca3af;">Strathmore Global Ventures | Official Waste Collection Partner</p>
           </td></tr>
         </table>
       </td></tr>
@@ -161,7 +171,6 @@ async function sleep(ms: number) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-/** Remaining emails allowed today under the provider daily limit. */
 async function getRemainingQuota(supabase: SupabaseClient): Promise<number> {
   const today = new Date().toISOString().slice(0, 10);
   const { data } = await supabase
@@ -179,7 +188,7 @@ async function getQuotaSummary(supabase: SupabaseClient) {
     .select("emails_sent")
     .eq("usage_date", today)
     .maybeSingle();
-  const used = data?.emails_sent ?? 0;
+  const used = Number(data?.emails_sent ?? 0);
   return { date: today, limit: DAILY_EMAIL_LIMIT, used, remaining: Math.max(0, DAILY_EMAIL_LIMIT - used) };
 }
 
@@ -194,11 +203,11 @@ interface QueueRow {
   billing_month: string;
 }
 
-/** Send as many queued rows as the remaining daily quota allows. */
 async function processQueue(
   supabase: SupabaseClient,
   resend: Resend,
   rows: QueueRow[],
+  fromSender: string,
 ): Promise<{ sentCount: number; failedCount: number; stoppedReason: string | null; errors: string[] }> {
   let sentCount = 0;
   let failedCount = 0;
@@ -214,7 +223,6 @@ async function processQueue(
 
     const row = rows[i];
     if (!row.customer_email) {
-      // No email on file: mark failed so it is visible in the log.
       await supabase.from("bill_email_queue").update({
         status: "failed",
         fail_reason: "No email address on file",
@@ -223,8 +231,6 @@ async function processQueue(
       continue;
     }
 
-    // Fetch bill + customer details fresh so amounts reflect any payments made
-    // since the row was queued.
     const { data: customer, error: custErr } = await supabase
       .from("customers")
       .select("id, full_name, email, unique_id, paystack_dva_account_number, paystack_dva_bank_name, paystack_dva_account_name, housing_numbers!inner(number, streets!inner(name, estates!inner(name)))")
@@ -249,10 +255,9 @@ async function processQueue(
 
     if (billsErr || !customerBills) {
       await supabase.from("bill_email_queue").update({
-        status: "queued",
-        fail_reason: "Bill records could not be loaded - will retry tomorrow",
+        status: "failed",
+        fail_reason: "Bill records could not be loaded",
         attempts: 0,
-        scheduled_date: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
       }).eq("id", row.id);
       failedCount++;
       continue;
@@ -263,7 +268,6 @@ async function processQueue(
     const totalArrears = arrearsBills.reduce((s, b) => s + (Number(b.amount) - Number(b.paid_amount)), 0);
 
     if (!currentBill || currentBill.status === "paid" || Number(currentBill.amount) - Number(currentBill.paid_amount) <= 0) {
-      // Bill was settled after queueing: no longer needs an email.
       await supabase.from("bill_email_queue").update({
         status: "sent",
         fail_reason: "Not sent - bill already settled before send",
@@ -295,13 +299,13 @@ async function processQueue(
 
     try {
       const sendResult = await resend.emails.send({
-        from: "SGV Waste Management <bills@sgvnigeria.online>",
-        reply_to: "bills@sgvnigeria.online",
+        from: fromSender,
+        reply_to: fromSender.includes("<") ? fromSender.split("<")[1].replace(">", "").trim() : fromSender,
         to: [customer.email],
         subject: `Bill Statement - ${formatMonth(row.billing_month)} | SGV Waste Disposal`,
         html: emailHtml,
         headers: {
-          "List-Unsubscribe": "<mailto:bills@sgvnigeria.online?subject=unsubscribe>",
+          "List-Unsubscribe": `<mailto:${fromSender.includes("<") ? fromSender.split("<")[1].replace(">", "").trim() : fromSender}?subject=unsubscribe>`,
           "X-Entity-Ref-ID": `bulk-bill-${customer.id}-${Date.now()}`,
         },
         tags: [{ name: "category", value: "bill-statement" }],
@@ -332,22 +336,33 @@ async function processQueue(
       remaining--;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : "Unknown error";
+
+      if (isDomainOrAuthError(errMsg)) {
+        // Fatal domain or auth error: abort entire batch immediately
+        stoppedReason = "domain_auth_error";
+        failedCount++;
+        errors.push(errMsg);
+        await supabase.from("bill_email_queue").update({
+          status: "failed",
+          fail_reason: errMsg,
+        }).eq("id", row.id);
+        break;
+      }
+
       if (isDailyLimitError(errMsg)) {
-        // Daily provider quota reached: stop and leave the rest queued.
         stoppedReason = "daily_limit";
         break;
       }
+
       failedCount++;
       errors.push(`${customer.full_name}: ${errMsg}`);
       await supabase.from("bill_email_queue").update({
-        status: "queued",
+        status: "failed",
         fail_reason: errMsg,
-        attempts: 0,
-        scheduled_date: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+        attempts: 1,
       }).eq("id", row.id);
     }
 
-    // Pace the sends to avoid per-second rate limits.
     if ((i + 1) % BATCH_SIZE === 0 && i + 1 < rows.length && remaining > 0) {
       await sleep(BATCH_DELAY_MS);
     }
@@ -356,7 +371,6 @@ async function processQueue(
   return { sentCount, failedCount, stoppedReason, errors };
 }
 
-/** Mark batches with nothing left queued as complete. */
 async function finalizeBatches(supabase: SupabaseClient, batchIds: string[]) {
   for (const batchId of batchIds) {
     const { count } = await supabase
@@ -384,13 +398,10 @@ const handler = async (req: Request): Promise<Response> => {
       userId = auth.userId;
     }
 
-    if (!isCron && !isServiceRoleCall(req)) {
-      // The caller's identity is already verified; the request identity is used
-      // for batch ownership records only.
-    }
-
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
-    if (!resendApiKey) throw new Error("RESEND_API_KEY is not configured");
+    if (!resendApiKey) throw new Error("RESEND_API_KEY is not configured in backend secrets");
+
+    const senderEmail = Deno.env.get("RESEND_FROM_EMAIL") || "SGV Waste Management <bills@sgvnigeria.online>";
     const resend = new Resend(resendApiKey);
     const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
@@ -405,7 +416,6 @@ const handler = async (req: Request): Promise<Response> => {
         throw new Error("billingMonth must be in YYYY-MM format");
       }
       if (estateId && streetId) {
-        // Validate the street belongs to the estate.
         const { data: street } = await supabase.from("streets").select("id, estate_id, name").eq("id", streetId).single();
         if (!street || street.estate_id !== estateId) throw new Error("Selected street does not belong to the selected estate");
       }
@@ -413,7 +423,6 @@ const handler = async (req: Request): Promise<Response> => {
       const billingDate = `${billingMonth}-01`;
       const today = new Date().toISOString().slice(0, 10);
 
-      // Resolve scope labels.
       let scope = "all";
       let estateName: string | null = null;
       let streetName: string | null = null;
@@ -431,7 +440,6 @@ const handler = async (req: Request): Promise<Response> => {
         estateName = e?.name ?? null;
       }
 
-      // Fetch customers (with address chain) for the selected scope.
       let customersQuery = supabase
         .from("customers")
         .select("id, full_name, email, unique_id, housing_number_id, housing_numbers!inner(number, streets!inner(id, name, estates!inner(id, name)))");
@@ -440,7 +448,6 @@ const handler = async (req: Request): Promise<Response> => {
       const { data: customers, error: custError } = await customersQuery;
       if (custError) throw custError;
 
-      // Unpaid bills for the billing month.
       const { data: bills, error: billsError } = await supabase
         .from("customer_bills")
         .select("id, customer_id, billing_month, amount, status, paid_amount, due_date")
@@ -449,7 +456,6 @@ const handler = async (req: Request): Promise<Response> => {
       const billsByCustomer = new Map<string, CustomerBill>();
       for (const b of (bills || []) as CustomerBill[]) billsByCustomer.set(b.customer_id, b);
 
-      // Everyone who already received this month's bill email (queue history).
       const { data: sentRows } = await supabase
         .from("bill_email_queue")
         .select("customer_id")
@@ -457,7 +463,6 @@ const handler = async (req: Request): Promise<Response> => {
         .eq("status", "sent");
       const alreadySent = new Set<string>((sentRows || []).map(r => r.customer_id));
 
-      // Legacy sends (before the queue existed) recorded in notification logs.
       const nextMonth = new Date(billingDate);
       nextMonth.setMonth(nextMonth.getMonth() + 1);
       const { data: legacyLogs } = await supabase
@@ -470,43 +475,27 @@ const handler = async (req: Request): Promise<Response> => {
         .lt("sent_at", nextMonth.toISOString());
       for (const log of legacyLogs || []) alreadySent.add(log.customer_id);
 
-      // Build the queue.
       const queueRows: any[] = [];
       for (const customer of customers || []) {
-        if (Number((customer as any).unique_id) === DEV_TEST_CUSTOMER_UNIQUE_ID) continue; // developer test account
+        if (Number((customer as any).unique_id) === DEV_TEST_CUSTOMER_UNIQUE_ID) continue;
         const bill = billsByCustomer.get(customer.id);
         if (!bill) continue;
         if (bill.status === "paid") continue;
         if (Number(bill.amount) - Number(bill.paid_amount) <= 0) continue;
         if (alreadySent.has(customer.id)) continue;
-        if (!customer.email) {
-          // Still queue so the send log shows why nothing was delivered.
-          queueRows.push({
-            billing_month: billingDate,
-            customer_id: customer.id,
-            customer_name: customer.full_name,
-            customer_email: null,
-            estate_name: (customer as any).housing_numbers?.streets?.estates?.name ?? null,
-            street_name: (customer as any).housing_numbers?.streets?.name ?? null,
-            house_number: (customer as any).housing_numbers?.number ?? null,
-            bill_reference: `SGV-BILL-${billingMonth}-${String(customer.unique_id).padStart(5, "0")}`,
-            amount_due: Number(bill.amount) - Number(bill.paid_amount),
-            status: "queued",
-            scheduled_date: today,
-          });
-          continue;
-        }
+
         queueRows.push({
           billing_month: billingDate,
           customer_id: customer.id,
           customer_name: customer.full_name,
-          customer_email: customer.email,
+          customer_email: customer.email || null,
           estate_name: (customer as any).housing_numbers?.streets?.estates?.name ?? null,
           street_name: (customer as any).housing_numbers?.streets?.name ?? null,
           house_number: (customer as any).housing_numbers?.number ?? null,
           bill_reference: `SGV-BILL-${billingMonth}-${String(customer.unique_id).padStart(5, "0")}`,
           amount_due: Number(bill.amount) - Number(bill.paid_amount),
-          status: "queued",
+          status: customer.email ? "queued" : "failed",
+          fail_reason: customer.email ? null : "No email address on file",
           scheduled_date: today,
         });
       }
@@ -557,16 +546,8 @@ const handler = async (req: Request): Promise<Response> => {
         .eq("id", body.batchId)
         .single();
       if (!batch) throw new Error("Batch not found");
-      if (batch.status === "complete") {
-        const quota = await getQuotaSummary(supabase);
-        return new Response(
-          JSON.stringify({ success: true, batchId: batch.id, sentCount: 0, failedCount: 0, queuedRemaining: 0, quota, stoppedReason: null, errors: [], message: "This batch is already complete." }),
-          { status: 200, headers: { "Content-Type": "application/json", ...corsHeaders } },
-        );
-      }
       batchIdsToProcess = [batch.id];
     } else {
-      // Cron: continue every active batch whose queued rows are due.
       const { data: activeBatches } = await supabase
         .from("bill_email_batches")
         .select("id")
@@ -575,7 +556,6 @@ const handler = async (req: Request): Promise<Response> => {
       batchIdsToProcess = (activeBatches || []).map(b => b.id);
     }
 
-    // Collect queued rows due today (or earlier) across the batches.
     const today = new Date().toISOString().slice(0, 10);
     const rows: QueueRow[] = [];
     const touchedBatches = new Set<string>();
@@ -597,11 +577,10 @@ const handler = async (req: Request): Promise<Response> => {
     const quotaBefore = await getQuotaSummary(supabase);
     let result = { sentCount: 0, failedCount: 0, stoppedReason: null as string | null, errors: [] as string[] };
     if (rows.length > 0) {
-      result = await processQueue(supabase, resend, rows);
+      result = await processQueue(supabase, resend, rows, senderEmail);
       await finalizeBatches(supabase, [...touchedBatches]);
     }
 
-    // Count what is still queued for these batches.
     let queuedRemaining = 0;
     for (const batchId of batchIdsToProcess) {
       const { count } = await supabase
@@ -613,8 +592,6 @@ const handler = async (req: Request): Promise<Response> => {
     }
 
     const quota = await getQuotaSummary(supabase);
-
-    console.log(`Bill email batch (${mode}): sent ${result.sentCount}, failed ${result.failedCount}, queued left ${queuedRemaining}, quota remaining ${quota.remaining}`);
 
     return new Response(
       JSON.stringify({
