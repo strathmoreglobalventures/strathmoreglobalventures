@@ -9,287 +9,157 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
-const STORAGE_BASE = "https://nllkahqtlghehndclpjw.supabase.co/storage/v1/object/public/email-assets";
-
-const handler = async (req: Request): Promise<Response> => {
+serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
-    const __auth = await requireAdmin(req);
-    if (__auth.error) return __auth.error;
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
-    if (!resendApiKey) throw new Error("RESEND_API_KEY is not configured");
+    if (!resendApiKey) {
+      throw new Error("RESEND_API_KEY is not configured");
+    }
 
     const resend = new Resend(resendApiKey);
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+    );
 
-    // Enforce 100 emails/day quota limit
-    const allowed = await canSendEmail(supabase, 1);
-    if (!allowed) {
+    const { customerId } = await req.json();
+    if (!customerId) {
+      throw new Error("customerId is required");
+    }
+
+    const quota = await canSendEmail(supabase);
+    if (!quota.allowed) {
       return new Response(
         JSON.stringify({
-          success: false,
-          error: "Daily email limit of 100 reached. Please continue tomorrow or wait for the quota reset.",
+          error: "Daily email limit reached (100 emails/day). Please try again tomorrow.",
+          quota,
         }),
         { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
-    const { customerId } = await req.json();
-
     const { data: customer, error: customerError } = await supabase
       .from("customers")
-      .select(`*, housing_numbers (number, streets (name, estates (name)))`)
+      .select("id, full_name, email, unique_id, paystack_dva_account_number, paystack_dva_bank_name, paystack_dva_account_name, housing_numbers!inner(number, streets!inner(name, estates!inner(name)))")
       .eq("id", customerId)
       .single();
 
     if (customerError || !customer) {
-      return new Response(
-        JSON.stringify({ success: false, error: "Customer not found" }),
-        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      throw new Error("Customer not found");
     }
 
     if (!customer.email) {
-      return new Response(
-        JSON.stringify({ success: false, error: "Customer has no email address" }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      throw new Error("Customer has no email address");
     }
 
     if (!customer.paystack_dva_account_number) {
-      return new Response(
-        JSON.stringify({ success: false, error: "Customer has no dedicated virtual account" }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      throw new Error("Customer has no Dedicated Virtual Account");
     }
 
-    const housing = customer.housing_numbers as any;
-    const street = housing?.streets as any;
-    const estate = street?.estates as any;
+    const rawDvaName = (customer.paystack_dva_account_name || customer.full_name || "").toUpperCase();
+    const dvaDisplayName = rawDvaName.startsWith("STRATHMOREGLO/")
+      ? rawDvaName
+      : `STRATHMOREGLO/${rawDvaName.replace(/^STRATHMOREGLO\/?/i, "").trim()}`;
 
-    const addressParts = [
-      housing?.number ? `House ${housing.number}` : null,
-      street?.name ? `${street.name} Street` : null,
-      estate?.name ? `${estate.name} Estate` : null,
-    ].filter(Boolean);
-    const fullAddress = addressParts.join(", ") || "Address on file";
-
-    const { data: propertySpaces } = await supabase
-      .from("customer_property_spaces")
-      .select("category, property_type, units_occupied")
-      .eq("customer_id", customerId);
-
-    const displayName = customer.full_name || "Valued Customer";
-    const dvaBaseName = (customer.paystack_dva_account_name || customer.full_name || displayName).toUpperCase();
-    const dvaDisplayName = dvaBaseName.startsWith("STRATHMOREGLO/")
-      ? dvaBaseName
-      : `STRATHMOREGLO/${dvaBaseName.replace(/^STRATHMOREGLO\/?/i, "").trim()}`;
-
-    const { data: chargeData } = await supabase
-      .rpc('get_customer_monthly_charge', { p_customer_id: customerId });
-    const formattedCharge = chargeData ? `₦${Number(chargeData).toLocaleString()}` : 'Standard Rate';
+    const housing = (customer as any).housing_numbers;
+    const street = housing?.streets;
+    const estate = street?.estates;
+    const address = housing
+      ? `No ${housing.number}, ${street?.name || ""} street, ${estate?.name || ""} estate`
+      : "";
 
     const emailHtml = `<!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Your Payment Details - SGV Waste Management</title>
+  <title>Your Payment Details - SGV</title>
 </head>
-<body style="margin:0;padding:0;background-color:#f1f5f0;font-family:'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f1f5f0;padding:24px 12px;">
+<body style="margin: 0; padding: 0; background-color: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f4f5; padding: 24px 0;">
     <tr><td align="center">
-      <table role="presentation" width="580" cellpadding="0" cellspacing="0" style="max-width:580px;width:100%;border-collapse:collapse;">
-        <tr><td style="background-color:#ffffff;padding:20px 24px;border-radius:12px 12px 0 0;text-align:center;">
-          <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto;"><tr>
-            <td style="padding:0 10px;" valign="middle"><img src="${STORAGE_BASE}/sgv-logo.jpg" alt="SGV" width="44" height="44" style="width:44px;height:44px;border-radius:50%;display:block;" /></td>
-            <td style="padding:0 10px;" valign="middle"><img src="${STORAGE_BASE}/lawma-logo.png" alt="LAWMA" width="auto" height="48" style="height:48px;width:auto;display:block;" /></td>
-            <td style="padding:0 10px;" valign="middle"><img src="${STORAGE_BASE}/lagos-coat-of-arms.png" alt="Lagos State" width="auto" height="48" style="height:48px;width:auto;display:block;" /></td>
-          </tr></table>
-        </td></tr>
-        <tr><td style="background:linear-gradient(135deg,#16a34a 0%,#15803d 100%);padding:20px 24px;text-align:center;">
-          <h1 style="margin:0;color:#fff;font-size:20px;line-height:1.3;">Your Waste Management Payment Details</h1>
-          <p style="margin:6px 0 0;color:rgba(255,255,255,0.85);font-size:13px;">Strathmore Global Ventures &middot; LAWMA PSP Operator</p>
-        </td></tr>
-        <tr><td style="background-color:#ffffff;padding:24px 20px;">
-          <p style="margin:0 0 14px;font-size:15px;color:#374151;">Dear <strong>${displayName}</strong>,</p>
-          <p style="margin:0 0 18px;font-size:13px;color:#6b7280;">Here are your official payment details for waste management services:</p>
-          
-          <div style="background-color:#f0fdf4;border-radius:8px;border-left:4px solid #22c55e;padding:16px;margin:0 0 18px;">
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;">
-              <tr><td style="padding:4px 0;color:#6b7280;width:40%;">Customer ID:</td><td style="font-weight:bold;font-size:15px;color:#166534;">${customer.unique_id}</td></tr>
-              <tr><td style="padding:4px 0;color:#6b7280;">Address:</td><td style="font-weight:600;color:#374151;">${fullAddress}</td></tr>
-              <tr><td style="padding:4px 0;color:#6b7280;">Account Name:</td><td style="font-weight:bold;color:#166534;">${dvaDisplayName}</td></tr>
-              <tr><td style="padding:4px 0;color:#6b7280;">Account Number:</td><td style="font-weight:bold;font-family:monospace;font-size:18px;color:#15803d;letter-spacing:1px;">${customer.paystack_dva_account_number}</td></tr>
-              <tr><td style="padding:4px 0;color:#6b7280;">Bank:</td><td style="font-weight:bold;color:#374151;">${customer.paystack_dva_bank_name || 'Wema Bank'}</td></tr>
-              <tr><td style="padding:4px 0;color:#6b7280;">Monthly Charge:</td><td style="font-weight:bold;font-size:16px;color:#15803d;">${formattedCharge}</td></tr>
+      <table width="100%" style="max-width: 520px; background: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+        <tr>
+          <td style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); padding: 28px 24px; text-align: center;">
+            <h1 style="color: #ffffff; margin: 0; font-size: 20px; font-weight: 700;">STRATHMORE GLOBAL VENTURES</h1>
+            <p style="color: rgba(255,255,255,0.9); margin: 6px 0 0; font-size: 13px;">Waste Management Services</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding: 28px 24px;">
+            <p style="margin: 0 0 16px; font-size: 15px; color: #18181b;">Dear <strong>${customer.full_name}</strong>,</p>
+            <p style="margin: 0 0 20px; font-size: 14px; color: #52525b; line-height: 1.5;">Here are your payment details and dedicated bank account information for your waste collection bill:</p>
+            <table width="100%" style="background: #f8fafc; border-radius: 8px; border: 1px solid #e2e8f0; margin-bottom: 20px; font-size: 13px;" cellpadding="8">
+              <tr><td style="color: #64748b;">Customer ID</td><td style="font-weight: 600; color: #0f172a; text-align: right;">${customer.unique_id}</td></tr>
+              ${address ? `<tr><td style="color: #64748b;">Address</td><td style="font-weight: 600; color: #0f172a; text-align: right;">${address}</td></tr>` : ""}
             </table>
-          </div>
-
-          ${propertySpaces && propertySpaces.length > 0 ? `
-          <div style="background-color:#f8fafc;border-radius:8px;padding:12px 16px;margin:0 0 18px;">
-            <p style="margin:0 0 6px;font-size:12px;font-weight:600;color:#475569;">Property Spaces:</p>
-            ${propertySpaces.map((s: any) => `<p style="margin:2px 0;font-size:12px;color:#64748b;">&bull; ${s.category}: ${s.property_type} (${s.units_occupied} unit${s.units_occupied > 1 ? 's' : ''})</p>`).join("")}
-          </div>` : ""}
-
-          <div style="background-color:#eff6ff;border-radius:8px;padding:14px;margin:0 0 18px;border-left:4px solid #3b82f6;">
-            <p style="color:#1e40af;font-size:13px;margin:0 0 6px;font-weight:600;">Two Convenient Ways to Pay:</p>
-            <p style="color:#1e3a5f;font-size:12px;margin:0 0 4px;line-height:1.5;"><strong>1. Bank Transfer:</strong> Transfer to your dedicated virtual account above from any bank app. Payments are automatically recorded with no proof required.</p>
-            <p style="color:#1e3a5f;font-size:12px;margin:0;line-height:1.5;"><strong>2. Pay Online:</strong> Visit <a href="https://sgvnigeria.com" style="color:#1e40af;font-weight:bold;text-decoration:underline;">sgvnigeria.com</a> to view payment history, download receipts, and view statements.</p>
-          </div>
-
-          <p style="color:#9ca3af;font-size:11px;text-align:center;margin:16px 0 0;">Questions? Visit <a href="https://sgvnigeria.com" style="color:#9ca3af;text-decoration:underline;">sgvnigeria.com</a> or call 08060799568, 08023123672</p>
-        </td></tr>
-        <tr><td style="text-align:center;padding:16px;background-color:#ffffff;border-radius:0 0 12px 12px;border-top:1px solid #e5e7eb;">
-          <img src="${STORAGE_BASE}/sgv-logo.jpg" alt="SGV" width="28" height="28" style="width:28px;height:28px;border-radius:50%;display:inline-block;" />
-          <p style="margin:6px 0 0;font-size:11px;color:#6b7280;font-weight:600;">Strathmore Global Ventures</p>
-          <p style="margin:4px 0 0;font-size:10px;color:#9ca3af;">93 Yaya Abatan Street, Ogba, Ikeja, Lagos</p>
-          <p style="margin:4px 0 0;font-size:10px;color:#9ca3af;">&copy; ${new Date().getFullYear()} SGV &middot; In partnership with LAWMA</p>
-        </td></tr>
+            <div style="background: #f0fdf4; border: 2px solid #86efac; border-radius: 10px; padding: 20px; margin-bottom: 20px; text-align: center;">
+              <p style="margin: 0 0 4px; font-size: 12px; color: #15803d; text-transform: uppercase; font-weight: 600;">Dedicated Account Number</p>
+              <p style="margin: 0 0 8px; font-size: 28px; font-weight: 800; color: #166534; font-family: monospace; letter-spacing: 2px;">${customer.paystack_dva_account_number}</p>
+              <p style="margin: 0; font-size: 14px; color: #166534;"><strong>Bank:</strong> ${customer.paystack_dva_bank_name}</p>
+              <p style="margin: 4px 0 0; font-size: 12px; color: #15803d;"><strong>Account Name:</strong> ${dvaDisplayName}</p>
+            </div>
+            <div style="background: #eff6ff; border-left: 4px solid #3b82f6; padding: 12px 16px; border-radius: 0 8px 8px 0; margin-bottom: 20px;">
+              <p style="margin: 0; font-size: 13px; color: #1e40af; line-height: 1.5;"><strong>Universal ₦200 Transaction Fee:</strong> A universal ₦200 transaction fee applies to all payments. Please ensure your transfer exceeds ₦200 for your waste bill to be credited.</p>
+            </div>
+            <div style="text-align: center; margin-top: 24px;">
+              <a href="https://sgvnigeria.com" style="display: inline-block; background: #10b981; color: #ffffff; text-decoration: none; padding: 12px 28px; border-radius: 8px; font-size: 14px; font-weight: 600;">Visit Customer Portal</a>
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td style="background: #f8fafc; padding: 16px 24px; text-align: center; border-top: 1px solid #e2e8f0;">
+            <p style="margin: 0; font-size: 11px; color: #94a3b8;">Strathmore Global Ventures &middot; Waste Management Services &middot; bills@sgvnigeria.com</p>
+          </td>
+        </tr>
       </table>
     </td></tr>
   </table>
 </body>
 </html>`;
 
+    const fromEmail = Deno.env.get("RESEND_FROM_EMAIL") || "SGV Waste Management <bills@sgvnigeria.com>";
+    const replyToEmail = Deno.env.get("RESEND_REPLY_TO") || "strathmoreglobalventures@gmail.com";
+
     const emailResponse = await resend.emails.send({
-      from: "SGV Waste Management <bills@sgvnigeria.online>",
-      reply_to: "bills@sgvnigeria.online",
+      from: fromEmail,
+      reply_to: replyToEmail,
       to: [customer.email],
       subject: `Your Payment Details - Customer ${customer.unique_id}`,
       html: emailHtml,
       headers: {
-        "List-Unsubscribe": "<mailto:bills@sgvnigeria.online?subject=unsubscribe>",
+        "List-Unsubscribe": "<mailto:bills@sgvnigeria.com?subject=unsubscribe>",
         "X-Entity-Ref-ID": `payment-details-${customer.unique_id}-${Date.now()}`,
       },
       tags: [{ name: "category", value: "payment-details" }],
     });
 
-    console.log("Email sent:", emailResponse);
-
-    // Atomically increment quota counter
-    await recordEmailUsage(supabase, 1);
+    await recordEmailUsage(supabase);
 
     await supabase.from("notification_logs").insert({
       customer_id: customerId,
       channel: "email",
       status: "sent",
+      message_content: `Payment details sent to ${customer.email}`,
       sent_at: new Date().toISOString(),
-      message_content: "Payment details sent",
     });
 
     return new Response(
-      JSON.stringify({ success: true }),
+      JSON.stringify({ success: true, emailId: emailResponse.data?.id }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (error: any) {
     console.error("Error sending payment details:", error);
     return new Response(
-      JSON.stringify({ success: false, error: error.message }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      JSON.stringify({ error: error.message }),
+      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }
-};
-
-serve(handler);
-￼Enter { requireAdmin } from "../_shared/security.ts";
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { Resend } from "https://esm.sh/resend@2.0.0";
-import { canSendEmail, recordEmailUsage } from "../_shared/email-quota.ts";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
-};
-
-const STORAGE_BASE = "https://nllkahqtlghehndclpjw.supabase.co/storage/v1/object/public/email-assets";
-
-const handler = async (req: Request): Promise<Response> => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
-  }
-
-  try {
-    const __auth = await requireAdmin(req);
-    if (__auth.error) return __auth.error;
-    const resendApiKey = Deno.env.get("RESEND_API_KEY");
-    if (!resendApiKey) throw new Error("RESEND_API_KEY is not configured");
-
-    const resend = new Resend(resendApiKey);
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const supabase = createClient(supabaseUrl, supabaseKey);
-
-    // Enforce 100 emails/day quota limit
-    const allowed = await canSendEmail(supabase, 1);
-    if (!allowed) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Daily email limit of 100 reached. Please continue tomorrow or wait for the quota reset.",
-        }),
-        { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    const { customerId } = await req.json();
-
-    const { data: customer, error: customerError } = await supabase
-      .from("customers")
-      .select(`*, housing_numbers (number, streets (name, estates (name)))`)
-      .eq("id", customerId)
-      .single();
-
-    if (customerError || !customer) {
-      return new Response(
-        JSON.stringify({ success: false, error: "Customer not found" }),
-        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    if (!customer.email) {
-      return new Response(
-        JSON.stringify({ success: false, error: "Customer has no email address" }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    if (!customer.paystack_dva_account_number) {
-      return new Response(
-        JSON.stringify({ success: false, error: "Customer has no dedicated virtual account" }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    const housing = customer.housing_numbers as any;
-    const street = housing?.streets as any;
-    const estate = street?.estates as any;
-
-    const addressParts = [
-      housing?.number ? `House ${housing.number}` : null,
-      street?.name ? `${street.name} Street` : null,
-      estate?.name ? `${estate.name} Estate` : null,
-    ].filter(Boolean);
-    const fullAddress = addressParts.join(", ") || "Address on file";
-
-    const { data: propertySpaces } = await supabase
-      .from("customer_property_spaces")
-      .select("category, property_type, units_occupied")
-      .eq("customer_id", customerId);
-
-    const displayName = customer.full_name || "Valued Customer";
-    const dvaBaseName = (customer.paystack_dva_account_name || customer.full_name || displayName).toUpperCase();
-    const dvaDisplayName = dvaBaseName.startsWith("STRATHMOREGLO/")
-      ? dvaBaseName
-      : `STRATHMOREGLO/${dvaBaseName.replace(/^STRATHMOREGLO\/?/i, "").trim()}`;
-
-    const { data: chargeData } = await supabase
-      .rpc('get_customer_monthly_charge', { p_customer_id: customerId });
-    const formattedCharge = chargeData ? `₦${Number(chargeData).toLocaleString()}` : 'Standard Rate';
-
+});
