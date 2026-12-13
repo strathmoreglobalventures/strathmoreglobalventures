@@ -2,7 +2,6 @@ import { requireAdmin } from "../_shared/security.ts";
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { Resend } from "https://esm.sh/resend@2.0.0";
-import { canSendEmail, recordEmailUsage } from "../_shared/email-quota.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -20,7 +19,6 @@ const emailWrapper = (content: string) => `<!DOCTYPE html>
   <meta name="x-apple-disable-message-reformatting">
   <meta name="format-detection" content="telephone=no,address=no,email=no,date=no,url=no">
   <title>SGV Waste Management</title>
-  <!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->
   <style>
     *{margin:0;padding:0}
     body,table,td,a{-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%}
@@ -49,244 +47,190 @@ const emailWrapper = (content: string) => `<!DOCTYPE html>
 
 const logoHeader = `
 <!-- Logo Bar -->
-<tr><td style="background-color:#ffffff;padding:20px 24px;border-radius:12px 12px 0 0;text-align:center;">
+<tr><td style="background-color:#ffffff;padding:20px 24px 16px;border-radius:12px 12px 0 0;text-align:center;">
   <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto;"><tr>
-    <td style="padding:0 10px;" valign="middle"><img src="${STORAGE_BASE}/sgv-logo.jpg" alt="SGV" width="44" height="44" style="width:44px;height:44px;border-radius:50%;display:block;" /></td>
-    <td style="padding:0 10px;" valign="middle"><img src="${STORAGE_BASE}/lawma-logo.png" alt="LAWMA" width="auto" height="48" style="height:48px;width:auto;display:block;" /></td>
-    <td style="padding:0 10px;" valign="middle"><img src="${STORAGE_BASE}/lagos-coat-of-arms.png" alt="Lagos State" width="auto" height="48" style="height:48px;width:auto;display:block;" /></td>
+    <td style="padding:0 10px;" valign="middle">
+      <img src="${STORAGE_BASE}/sgv-logo.jpg" alt="SGV Logo" width="44" height="44" style="width:44px;height:44px;border-radius:50%;display:block;" />
+    </td>
+    <td style="padding:0 10px;" valign="middle">
+      <img src="${STORAGE_BASE}/lawma-logo.png" alt="LAWMA Logo" height="48" style="height:48px;width:auto;display:block;" />
+    </td>
+    <td style="padding:0 10px;" valign="middle">
+      <img src="${STORAGE_BASE}/lagos-coat-of-arms.png" alt="Lagos State Coat of Arms" height="48" style="height:48px;width:auto;display:block;" />
+    </td>
   </tr></table>
 </td></tr>`;
 
 const emailFooter = `
 <!-- Footer -->
-<tr><td style="text-align:center;padding:20px 24px;background-color:#ffffff;border-radius:0 0 12px 12px;border-top:1px solid #e5e7eb;">
-  <img src="${STORAGE_BASE}/sgv-logo.jpg" alt="SGV" width="32" height="32" style="width:32px;height:32px;border-radius:50%;display:inline-block;" />
-  <p style="margin:8px 0 0;font-size:12px;color:#6b7280;font-weight:600;">Strathmore Global Ventures</p>
-  <p style="margin:4px 0 0;font-size:11px;color:#9ca3af;">93 Yaya Abatan Street, Ogba, Ikeja, Lagos</p>
-  <p style="margin:4px 0 0;font-size:11px;color:#9ca3af;">08060799568, 08023123672 &middot; 08023123672</p>
-  <p style="margin:6px 0 0;font-size:10px;color:#b0b5bc;">&copy; ${new Date().getFullYear()} SGV &middot; In partnership with LAWMA &middot; Keeping Lagos Clean</p>
+<tr><td style="text-align:center;padding:18px 24px;background-color:#ffffff;border-radius:0 0 12px 12px;border-top:1px solid #e5e7eb;">
+  <img src="${STORAGE_BASE}/sgv-logo.jpg" alt="SGV" width="28" height="28" style="width:28px;height:28px;border-radius:50%;display:inline-block;vertical-align:middle;" />
+  <p style="margin:8px 0 2px;font-size:12px;color:#6b7280;font-weight:600;">Strathmore Global Ventures</p>
+  <p style="margin:0;font-size:11px;color:#9ca3af;">Waste Management Services &middot; In partnership with LAWMA</p>
+  <p style="margin:6px 0 0;font-size:10px;color:#d1d5db;">&copy; ${new Date().getFullYear()} SGV. All rights reserved.</p>
 </td></tr>`;
 
-interface BillEmailRequest {
-  customerId: string;
-  billId?: string;
-  includeArrears?: boolean;
-  paymentUrl?: string;
-}
+const formatMonth = (dateStr: string) => {
+  return new Date(dateStr).toLocaleDateString("en-NG", { year: "numeric", month: "long" });
+};
 
-interface CustomerBill {
-  id: string;
-  billing_month: string;
-  amount: number;
-  status: string;
-  paid_amount: number;
-  due_date: string;
-}
+const formatDate = (dateStr: string) => {
+  return new Date(dateStr).toLocaleDateString("en-NG", { year: "numeric", month: "long", day: "numeric" });
+};
+
+const PROCESSING_FEE = 200;
 
 const handler = async (req: Request): Promise<Response> => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
-  }
+  if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
   try {
-    const __auth = await requireAdmin(req);
-    if (__auth.error) return __auth.error;
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
     if (!resendApiKey) throw new Error("RESEND_API_KEY is not configured");
 
     const resend = new Resend(resendApiKey);
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
-    // Enforce 100 emails/day quota limit
-    const allowed = await canSendEmail(supabase, 1);
-    if (!allowed) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Daily email limit of 100 reached. Please continue tomorrow or wait for the quota reset.",
-        }),
-        { status: 429, headers: { "Content-Type": "application/json", ...corsHeaders } }
-      );
-    }
-
-    const { customerId, billId, includeArrears = true, paymentUrl }: BillEmailRequest = await req.json();
+    const { customerId, includeArrears = true, paymentUrl } = await req.json();
+    if (!customerId) throw new Error("customerId is required");
 
     const { data: customer, error: customerError } = await supabase
       .from("customers")
-      .select("*, housing_numbers!inner(number, streets!inner(name, estates!inner(name)))")
+      .select("id, full_name, email, unique_id, paystack_dva_account_number, paystack_dva_bank_name, paystack_dva_account_name, housing_numbers!inner(number, streets!inner(name, estates!inner(name)))")
       .eq("id", customerId)
       .single();
 
     if (customerError || !customer) throw new Error("Customer not found");
     if (!customer.email) throw new Error("Customer has no email address");
 
-    const housing: any = (customer as any).housing_numbers;
-    const streetObj: any = housing?.streets;
-    const estateObj: any = streetObj?.estates;
-    const customerAddress = housing
-      ? `No ${housing.number}${streetObj?.name ? `, ${streetObj.name} street` : ""}${estateObj?.name ? `, ${estateObj.name} estate` : ""}`
-      : "";
-
-    let billsQuery = supabase
+    const { data: bills, error: billsError } = await supabase
       .from("customer_bills")
       .select("*")
       .eq("customer_id", customerId)
-      .order("billing_month", { ascending: false });
+      .order("billing_month", { ascending: true });
 
-    if (billId) billsQuery = billsQuery.eq("id", billId);
+    if (billsError) throw billsError;
 
-    const { data: bills, error: billsError } = await billsQuery;
-    if (billsError) throw new Error("Failed to fetch bills");
+    const currentBill = bills?.find((b) => b.status === "pending" || b.status === "partial");
+    const arrearsBills = includeArrears ? bills?.filter((b) => b.status !== "paid" && b.id !== currentBill?.id) || [] : [];
+    const totalArrears = arrearsBills.reduce((sum, b) => sum + (Number(b.amount) - Number(b.paid_amount)), 0);
 
-    const typedBills = bills as CustomerBill[];
-    const unpaidBills = typedBills.filter(b => b.status !== "paid");
-    const currentBill = billId ? typedBills.find(b => b.id === billId) : unpaidBills[0];
-    const totalOutstanding = unpaidBills.reduce((sum, b) => sum + (b.amount - b.paid_amount), 0);
-    const currentMonth = new Date().toISOString().slice(0, 7);
-    const arrearsBills = unpaidBills.filter(b => b.billing_month < `${currentMonth}-01`);
-    const totalArrears = arrearsBills.reduce((sum, b) => sum + (b.amount - b.paid_amount), 0);
+    const currentAmount = currentBill ? Number(currentBill.amount) - Number(currentBill.paid_amount) : 0;
+    const totalWithFee = currentAmount + totalArrears + PROCESSING_FEE;
 
-    const formatDate = (d: string) => new Date(d).toLocaleDateString("en-NG", { year: "numeric", month: "long", day: "numeric" });
-    const formatMonth = (d: string) => new Date(d).toLocaleDateString("en-NG", { year: "numeric", month: "long" });
+    const housing = (customer as any).housing_numbers;
+    const street = housing?.streets;
+    const estate = street?.estates;
+    const address = housing ? `No ${housing.number}, ${street?.name || ""} street, ${estate?.name || ""} estate` : "";
 
-    const paystackPaymentUrl = paymentUrl || `https://paystack.com/pay/lawma-${customer.unique_id}`;
-
-    let arrearsSection = "";
-    if (includeArrears && arrearsBills.length > 0) {
-      arrearsSection = `
+    let arrearsHtml = "";
+    if (arrearsBills.length > 0) {
+      arrearsHtml = `
         <div style="margin-top:20px;padding:16px;background-color:#fef2f2;border-radius:8px;border-left:4px solid #ef4444;">
-          <h3 style="margin:0 0 10px;color:#dc2626;font-size:15px;">Outstanding Arrears: ₦${totalArrears.toLocaleString()}</h3>
-          <p style="margin:0 0 10px;color:#7f1d1d;font-size:13px;">${arrearsBills.length} overdue bill(s). Please settle to avoid service interruption.</p>
+          <h3 style="margin:0 0 10px;color:#dc2626;font-size:15px;">Outstanding Arrears: \u20a6${totalArrears.toLocaleString()}</h3>
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:13px;">
-            <tr style="background-color:#fee2e2;"><th style="padding:6px 8px;text-align:left;">Month</th><th style="padding:6px 8px;text-align:right;">Balance</th></tr>
-            ${arrearsBills.map(b => `<tr><td style="padding:6px 8px;border-bottom:1px solid #fecaca;">${formatMonth(b.billing_month)}</td><td style="padding:6px 8px;border-bottom:1px solid #fecaca;text-align:right;">₦${(b.amount - b.paid_amount).toLocaleString()}</td></tr>`).join("")}
+            <tr style="background-color:#fee2e2;">
+              <th style="padding:6px 8px;text-align:left;">Month</th>
+              <th style="padding:6px 8px;text-align:right;">Balance</th>
+            </tr>
+            ${arrearsBills.map((b) => `<tr><td style="padding:6px 8px;border-bottom:1px solid #fecaca;">${formatMonth(b.billing_month)}</td><td style="padding:6px 8px;border-bottom:1px solid #fecaca;text-align:right;">\u20a6${(Number(b.amount) - Number(b.paid_amount)).toLocaleString()}</td></tr>`).join("")}
           </table>
         </div>`;
     }
 
-    const formatDvaName = (name: string | null | undefined, fullName: string): string => {
-      const base = (name || fullName || "").toUpperCase();
-      if (base.startsWith("STRATHMOREGLO/")) return base;
-      const cleaned = base.replace(/^STRATHMOREGLO\/?/i, "").trim();
-      return `STRATHMOREGLO/${cleaned}`;
-    };
-
-    let dvaSection = "";
+    let dvaHtml = "";
     if (customer.paystack_dva_account_number) {
-      const dvaDisplayName = formatDvaName(customer.paystack_dva_account_name, customer.full_name);
-      dvaSection = `
+      const dvaName = (customer.paystack_dva_account_name || customer.full_name || "").toUpperCase();
+      const dvaDisplay = dvaName.startsWith("STRATHMOREGLO/") ? dvaName : `STRATHMOREGLO/${dvaName.replace(/^STRATHMOREGLO\/?/i, "").trim()}`;
+
+      dvaHtml = `
         <div style="margin-top:20px;padding:16px;background-color:#f0fdf4;border-radius:8px;border-left:4px solid #22c55e;">
-          <h3 style="margin:0 0 10px;color:#166534;font-size:15px;">Option A — Pay via Dedicated Account</h3>
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;">
-            <tr><td style="padding:4px 0;color:#6b7280;width:40%;">Bank:</td><td style="font-weight:bold;">${customer.paystack_dva_bank_name}</td></tr>
-            <tr><td style="padding:4px 0;color:#6b7280;">Account No:</td><td style="font-weight:bold;font-family:monospace;font-size:16px;">${customer.paystack_dva_account_number}</td></tr>
-            <tr><td style="padding:4px 0;color:#6b7280;">Account Name:</td><td style="font-weight:bold;">${dvaDisplayName}</td></tr>
+          <h3 style="margin:0 0 10px;color:#166534;font-size:15px;">Dedicated Bank Account</h3>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;">
+            <tr><td style="padding:4px 0;color:#6b7280;">Bank:</td><td style="font-weight:bold;">${customer.paystack_dva_bank_name}</td></tr>
+            <tr><td style="padding:4px 0;color:#6b7280;">Account Number:</td><td style="font-weight:bold;font-size:18px;letter-spacing:1px;font-family:monospace;">${customer.paystack_dva_account_number}</td></tr>
+            <tr><td style="padding:4px 0;color:#6b7280;">Account Name:</td><td style="font-weight:bold;">${dvaDisplay}</td></tr>
           </table>
-          <p style="margin:10px 0 0;font-size:12px;color:#15803d;">Transfers are <strong>automatically recorded</strong> — no proof of payment needed.</p>
         </div>`;
     }
+
+    const payButtonHtml = paymentUrl ? `
+      <div style="text-align:center;margin:24px 0;">
+        <a href="${paymentUrl}" style="display:inline-block;padding:14px 32px;background:linear-gradient(135deg,#16a34a,#15803d);color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:15px;">Pay Now Online</a>
+      </div>` : "";
 
     const content = `
       ${logoHeader}
-      <!-- Header -->
-      <tr><td style="background:linear-gradient(135deg,#16a34a 0%,#15803d 100%);padding:20px 24px;text-align:center;">
-        <h1 style="margin:0;color:#fff;font-size:20px;line-height:1.3;">Waste Disposal Bill Invoice</h1>
-        <p style="margin:6px 0 0;color:rgba(255,255,255,0.85);font-size:13px;">Lagos Waste Management Authority</p>
+      <tr><td style="background:linear-gradient(135deg,#16a34a,#15803d);padding:24px;text-align:center;">
+        <h1 style="margin:0;color:#ffffff;font-size:22px;letter-spacing:-0.3px;">Waste Disposal Bill Invoice</h1>
+        <p style="margin:8px 0 0;color:rgba(255,255,255,0.85);font-size:13px;">Strathmore Global Ventures</p>
       </td></tr>
-      <!-- Body -->
-      <tr><td style="background-color:#ffffff;padding:24px 20px;" class="pad-mobile">
-        <p style="margin:0 0 14px;font-size:15px;color:#374151;">Dear <strong>${customer.full_name}</strong>,</p>
+      <tr><td style="background-color:#ffffff;padding:28px 24px;" class="pad-mobile">
+        <p style="margin:0 0 16px;font-size:15px;color:#374151;">Dear <strong>${customer.full_name}</strong>,</p>
         <p style="margin:0 0 6px;font-size:13px;color:#6b7280;">Customer ID: <strong>${customer.unique_id.toString().padStart(5, "0")}</strong></p>
-        ${customerAddress ? `<p style="margin:0 0 18px;font-size:13px;color:#6b7280;">Address: <strong>${customerAddress}</strong></p>` : ""}
+        ${address ? `<p style="margin:0 0 20px;font-size:13px;color:#6b7280;">Address: <strong>${address}</strong></p>` : ""}
 
-        ${currentBill ? `
-          <div style="background-color:#f8fafc;padding:16px;border-radius:8px;margin-bottom:16px;">
-            <h2 style="margin:0 0 10px;color:#1f2937;font-size:15px;">Bill for ${formatMonth(currentBill.billing_month)}</h2>
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:13px;">
-              <tr style="background-color:#e5e7eb;">
-                <th style="padding:8px;text-align:left;">Month</th>
-                <th style="padding:8px;text-align:right;">Amount</th>
-                <th style="padding:8px;text-align:right;">Balance</th>
-              </tr>
-              <tr>
-                <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${formatMonth(currentBill.billing_month)}</td>
-                <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;">₦${currentBill.amount.toLocaleString()}</td>
-                <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:bold;">₦${(currentBill.amount - currentBill.paid_amount).toLocaleString()}</td>
-              </tr>
-            </table>
-            <p style="margin:6px 0 0;font-size:12px;color:#6b7280;">Due: ${formatDate(currentBill.due_date)}</p>
-          </div>
-        ` : ""}
-        
+        <div style="background-color:#f8fafc;padding:16px;border-radius:8px;margin-bottom:16px;">
+          <h2 style="margin:0 0 12px;color:#1f2937;font-size:16px;">Current Bill: ${currentBill ? formatMonth(currentBill.billing_month) : "N/A"}</h2>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:13px;">
+            <tr style="background-color:#e5e7eb;"><th style="padding:8px 10px;text-align:left;">Description</th><th style="padding:8px 10px;text-align:right;">Amount</th></tr>
+            <tr><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">Monthly Charge</td><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:bold;">\u20a6${currentAmount.toLocaleString()}</td></tr>
+            ${totalArrears > 0 ? `<tr><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;color:#dc2626;">Net Arrears</td><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:bold;color:#dc2626;">\u20a6${totalArrears.toLocaleString()}</td></tr>` : ""}
+            <tr><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;color:#6b7280;font-size:12px;">Transaction Processing Fee</td><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:12px;">\u20a6${PROCESSING_FEE.toLocaleString()}</td></tr>
+          </table>
+        </div>
+
         <div style="background-color:#fef3c7;padding:16px;border-radius:8px;text-align:center;margin-bottom:16px;">
           <p style="margin:0 0 4px;font-size:12px;color:#92400e;text-transform:uppercase;letter-spacing:0.5px;">Total Amount Due</p>
-          <p style="margin:0;font-size:28px;font-weight:800;color:#b45309;">₦${(totalOutstanding + 200).toLocaleString()}</p>
-          <p style="margin:4px 0 0;font-size:10px;color:#92400e;"><em>(Includes ₦200 transaction processing fee)</em></p>
-        </div>
-        
-        ${arrearsSection}
-        ${dvaSection}
-        
-        <!-- Option B: Online -->
-        <div style="margin-top:20px;padding:16px;background-color:#eff6ff;border-radius:8px;border-left:4px solid #3b82f6;">
-          <h3 style="margin:0 0 8px;color:#1e40af;font-size:15px;">Option B — Pay Online via Our Website</h3>
-          <p style="margin:0;font-size:13px;color:#374151;line-height:1.5;">
-            Visit <a href="https://sgvnigeria.com" style="color:#1e40af;font-weight:bold;text-decoration:underline;">sgvnigeria.com</a>, log in with your Customer ID, and pay securely. View <strong>payment history</strong>, download <strong>receipts</strong>, and generate <strong>account statements</strong>.
-          </p>
+          <p style="margin:0;font-size:28px;font-weight:800;color:#b45309;">\u20a6${totalWithFee.toLocaleString()}</p>
+          <p style="margin:4px 0 0;font-size:11px;color:#92400e;"><em>(Includes \u20a6${PROCESSING_FEE.toLocaleString()} transaction processing fee)</em></p>
+          ${currentBill?.due_date ? `<p style="margin:6px 0 0;font-size:12px;color:#92400e;">Due Date: ${formatDate(currentBill.due_date)}</p>` : ""}
         </div>
 
-        <!-- Pay Button -->
-        <div style="text-align:center;margin-top:20px;">
-          <a href="${paystackPaymentUrl}" style="display:inline-block;background:linear-gradient(135deg,#16a34a,#15803d);color:#fff;text-decoration:none;padding:14px 36px;border-radius:8px;font-weight:700;font-size:15px;mso-padding-alt:14px 36px;">Pay Now Online</a>
-        </div>
+        ${arrearsHtml}
+        ${dvaHtml}
+        ${payButtonHtml}
 
-        <div style="margin-top:16px;padding:10px 14px;background-color:#fefce8;border:1px solid #fde68a;border-radius:6px;font-size:11px;color:#92400e;text-align:center;">
-          <strong>Please pay as soon as possible to avoid service disruption.</strong>
-        </div>
-        
         <p style="margin:18px 0 0;font-size:11px;color:#9ca3af;text-align:center;">Questions? Visit <a href="https://sgvnigeria.com" style="color:#9ca3af;text-decoration:underline;">sgvnigeria.com</a> or call 08060799568, 08023123672</p>
       </td></tr>
       ${emailFooter}`;
 
     const emailHtml = emailWrapper(content);
 
+    const fromEmail = Deno.env.get("RESEND_FROM_EMAIL") || "SGV Waste Management <bills@sgvnigeria.com>";
+    const replyToEmail = Deno.env.get("RESEND_REPLY_TO") || "strathmoreglobalventures@gmail.com";
+
     const emailResponse = await resend.emails.send({
-      from: "SGV Waste Management <bills@sgvnigeria.online>",
-      reply_to: "bills@sgvnigeria.online",
+      from: fromEmail,
+      reply_to: replyToEmail,
       to: [customer.email],
       subject: `Bill Invoice - ${currentBill ? formatMonth(currentBill.billing_month) : "Outstanding Balance"} | SGV`,
       html: emailHtml,
       headers: {
-        "List-Unsubscribe": "<mailto:bills@sgvnigeria.online?subject=unsubscribe>",
+        "List-Unsubscribe": "<mailto:bills@sgvnigeria.com?subject=unsubscribe>",
         "X-Entity-Ref-ID": `bill-${customerId}-${Date.now()}`,
       },
       tags: [{ name: "category", value: "bill-invoice" }],
     });
 
-    console.log("Email sent:", emailResponse);
-
-    // Atomically increment quota counter
-    await recordEmailUsage(supabase, 1);
-
     await supabase.from("notification_logs").insert({
       customer_id: customerId,
       channel: "email",
       status: "sent",
-      message_content: `Bill invoice sent - Total due: ₦${totalOutstanding.toLocaleString()}`,
+      message_content: `Bill invoice sent - Total due: \u20a6${totalWithFee.toLocaleString()}`,
       sent_at: new Date().toISOString(),
     });
 
-    return new Response(
-      JSON.stringify({ success: true, message: "Bill email sent successfully", emailResponse, totalOutstanding, totalArrears }),
-      { status: 200, headers: { "Content-Type": "application/json", ...corsHeaders } }
-    );
+    return new Response(JSON.stringify({ success: true, emailId: emailResponse.data?.id }), {
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
   } catch (error: any) {
     console.error("Error in send-bill-email:", error);
     return new Response(
-      JSON.stringify({ success: false, error: error.message }),
-      { status: 500, headers: { "Content-Type": "application/json", ...corsHeaders } }
+      JSON.stringify({ error: error.message }),
+      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }
 };
