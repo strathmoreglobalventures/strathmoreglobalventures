@@ -5,16 +5,15 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import { SuperAdminProvider } from "@/contexts/SuperAdminContext";
 import RouteProgressBar from "@/components/RouteProgressBar";
 import PageLoader from "@/components/PageLoader";
+import { InactivityWatcher } from "@/hooks/useInactivityLogout";
 import Index from "./pages/Index";
 
-// Lazy-load TooltipProvider — pulls in ~134KB of @radix-ui code we don't
-// need until the user hovers something. Falls back to a transparent passthrough
-// while loading so children render immediately.
+// Lazy-load TooltipProvider
 const TooltipProvider = lazy(() =>
   import("@/components/ui/tooltip").then(m => ({ default: m.TooltipProvider }))
 );
 
-// Lazy-load toast providers — not needed for initial paint
+// Lazy-load toast providers
 const LazyToasters = lazy(() =>
   import("@/components/LazyToasters").then(m => ({ default: m.default }))
 );
@@ -48,9 +47,6 @@ const PrivacyPolicy = lazy(() => import("./pages/PrivacyPolicy"));
 const VerifyCustomer = lazy(() => import("./pages/VerifyCustomer"));
 const VerifyReceipt = lazy(() => import("./pages/VerifyReceipt"));
 
-// Prefetch critical routes — only once the page has fully loaded and the main
-// thread is idle, so heavy chunks (supabase, framer-motion) never compete with
-// the homepage's own paint work.
 const afterLoadIdle = (cb: () => void, delay = 0) => {
   const idle = typeof requestIdleCallback !== 'undefined'
     ? requestIdleCallback
@@ -84,6 +80,7 @@ const RoutePrefetcher = memo(() => {
     } else if (location.pathname === '/customer-auth') {
       afterLoadIdle(() => {
         import("./pages/CustomerDashboard");
+        import("./pages/AdminDashboard");
       }, 600);
     }
   }, [location.pathname]);
@@ -95,6 +92,7 @@ const AppRoutes = () => (
   <>
     <RouteProgressBar />
     <RoutePrefetcher />
+    <InactivityWatcher />
     <Suspense fallback={<PageLoader />}>
       <Routes>
         <Route path="/" element={<Index />} />
@@ -188,16 +186,44 @@ const LazyTooltipProvider = ({ children }: { children: React.ReactNode }) => {
   if (!ready) return <>{children}</>;
   return (
     <Suspense fallback={<>{children}</>}>
-      <TooltipProvider delayDuration={300}>{children}</TooltipProvider>
+      <TooltipProvider delayDuration={200}>{children}</TooltipProvider>
     </Suspense>
   );
 };
 
+const DeferredToasters = memo(() => {
+  const show = useAfterLoadIdle(400);
+  if (!show) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyToasters />
+    </Suspense>
+  );
+});
+DeferredToasters.displayName = 'DeferredToasters';
+
+const InstallPrompt = lazy(() => import("@/components/InstallPrompt"));
+const DeferredInstallPrompt = memo(() => {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setShow(true), 1500);
+    return () => clearTimeout(t);
+  }, []);
+  if (!show) return null;
+  return (
+    <Suspense fallback={null}>
+      <InstallPrompt />
+    </Suspense>
+  );
+});
+DeferredInstallPrompt.displayName = 'DeferredInstallPrompt';
+
 const App = () => (
   <QueryClientProvider client={queryClient}>
+    <DeferredToasters />
+    <DeferredInstallPrompt />
     <LazyTooltipProvider>
-      <LazyToasters />
-      <BrowserRouter>
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <AuthProvider>
           <SuperAdminProvider>
             <AppRoutes />
