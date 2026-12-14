@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { toast } from 'sonner';
-import { AlertTriangle, Loader2, Shield, ArrowLeft, Eye, EyeOff, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Loader2, Shield, ArrowLeft, Eye, EyeOff, RefreshCw, KeyRound as Lock } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { supabase } from '@/integrations/supabase/client';
 import Seo from '@/components/Seo';
@@ -60,239 +60,182 @@ const AdminGate = ({ children }: Props) => {
     return data;
   }, []);
 
-  const endAdminSession = useCallback(async () => {
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session) await supabase.auth.signOut({ scope: 'local' });
-    } catch {
-      // The lock screen still blocks the dashboard if local sign-out cannot complete.
-    }
-    try { localStorage.removeItem('sgv_last_role'); } catch { /* noop */ }
-  }, []);
-
-  const enforceLockout = useCallback(async () => {
-    lockWasActiveRef.current = true;
-    updateStatus('locked');
-    await endAdminSession();
-  }, [endAdminSession, updateStatus]);
-
-  const verifySession = useCallback(async () => {
-    updateStatus('checking');
-    const gate = await refreshGateSettings();
-    if (!gate) {
-      updateStatus('unavailable');
-      return;
-    }
-    if (gate.is_locked) {
-      await enforceLockout();
-      return;
-    }
-
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        updateStatus('login');
-        return;
-      }
-      const { data: roleRows } = await supabase
-        .from('user_roles')
-        .select('role')
-        .eq('user_id', session.user.id);
-      const roles = new Set((roleRows ?? []).map(({ role }) => role));
-
-      if (roles.has('admin')) {
-        const latestGate = await refreshGateSettings();
-        if (!latestGate) {
-          updateStatus('unavailable');
-          return;
-        }
-        if (latestGate.is_locked) {
-          await enforceLockout();
-          return;
-        }
-        try { localStorage.setItem('sgv_last_role', 'admin'); } catch { /* noop */ }
-        updateStatus('ready');
-        return;
-      }
-      if (roles.has('super_admin')) {
-        try { localStorage.setItem('sgv_last_role', 'super_admin'); } catch { /* noop */ }
-        navigate('/super-admin', { replace: true });
-        return;
-      }
-      // Authenticated but not an admin — clear the session and show login.
-      await supabase.auth.signOut({ scope: 'local' });
-    } catch { /* noop */ }
-    updateStatus('login');
-  }, [enforceLockout, navigate, refreshGateSettings, updateStatus]);
-
-  const applyGateSettings = useCallback((nextSettings: DeveloperGateSettings) => {
-    setLockSettings(nextSettings);
-    setGateUnavailable(false);
-
-    if (nextSettings.is_locked) {
-      void enforceLockout();
-      return;
-    }
-
-    if (lockWasActiveRef.current) {
-      lockWasActiveRef.current = false;
-      void endAdminSession().finally(() => updateStatus('login'));
-      return;
-    }
-
-    if (statusRef.current === 'unavailable' || statusRef.current === 'locked') {
-      void verifySession();
-    }
-  }, [endAdminSession, enforceLockout, updateStatus, verifySession]);
-
   const syncGateStatus = useCallback(async () => {
-    const latestGate = await refreshGateSettings();
-    if (!latestGate) {
+    const settings = await refreshGateSettings();
+    if (!settings) {
       updateStatus('unavailable');
       return;
     }
-    applyGateSettings(latestGate);
-  }, [applyGateSettings, refreshGateSettings, updateStatus]);
+
+    if (settings.is_locked) {
+      lockWasActiveRef.current = true;
+      sessionStorage.removeItem('admin_authenticated');
+      sessionStorage.removeItem('admin_auth_time');
+      try {
+        sessionStorage.removeItem('sgv_cached_role');
+      } catch (_) {}
+      updateStatus('locked');
+      return;
+    }
+
+    const wasLocked = lockWasActiveRef.current;
+    lockWasActiveRef.current = false;
+
+    if (wasLocked) {
+      sessionStorage.removeItem('admin_authenticated');
+      sessionStorage.removeItem('admin_auth_time');
+      try {
+        sessionStorage.removeItem('sgv_cached_role');
+      } catch (_) {}
+      updateStatus('login');
+      return;
+    }
+
+    const { data: { session } } = await supabase.auth.getSession();
+    const adminFlag = sessionStorage.getItem('admin_authenticated');
+
+    if (!session?.user || adminFlag !== 'true') {
+      updateStatus('login');
+      return;
+    }
+
+    const { data: roleRows } = await supabase
+      .from('user_roles')
+      .select('role')
+      .eq('user_id', session.user.id);
+
+    const roles = (roleRows ?? []).map((r) => r.role);
+    if (!roles.includes('admin') && !roles.includes('super_admin')) {
+      sessionStorage.removeItem('admin_authenticated');
+      sessionStorage.removeItem('admin_auth_time');
+      try {
+        sessionStorage.removeItem('sgv_cached_role');
+      } catch (_) {}
+      updateStatus('login');
+      return;
+    }
+
+    updateStatus('ready');
+  }, [refreshGateSettings, updateStatus]);
 
   useEffect(() => {
-    void verifySession();
+    void syncGateStatus();
 
-    let hasSubscribed = false;
     const channel = supabase
-      .channel(`developer-gate-admin-${Math.random().toString(36).slice(2)}`)
+      .channel('public:developer_gate_settings:admin_gate')
       .on(
         'postgres_changes',
         {
-          event: 'UPDATE',
+          event: '*',
           schema: 'public',
           table: 'developer_gate_settings',
           filter: 'id=eq.1',
         },
-        (payload) => {
-          const next = payload.new as Partial<DeveloperGateSettings>;
-          if (
-            typeof next.is_locked !== 'boolean' ||
-            typeof next.message !== 'string' ||
-            typeof next.updated_at !== 'string'
-          ) return;
-          applyGateSettings(next as DeveloperGateSettings);
-        },
-      )
-      .subscribe((subscriptionStatus) => {
-        if (subscriptionStatus === 'SUBSCRIBED') {
-          if (hasSubscribed) void syncGateStatus();
-          hasSubscribed = true;
+        () => {
+          void syncGateStatus();
         }
-      });
+      )
+      .subscribe();
 
-    const handleFocus = () => void syncGateStatus();
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void syncGateStatus();
-    }, 30_000);
-    window.addEventListener('focus', handleFocus);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void syncGateStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       void supabase.removeChannel(channel);
     };
-  }, [applyGateSettings, syncGateStatus, verifySession]);
-
-  // Live sign-out (e.g. logout button inside the dashboard) returns to login.
-  useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') {
-        setPassword('');
-        updateStatus('login');
-      }
-    });
-    return () => subscription.unsubscribe();
-  }, [updateStatus]);
-
-  const isNetworkError = (error: unknown): boolean => {
-    if (!navigator.onLine) return true;
-    const msg = error instanceof Error ? error.message : String(error ?? '');
-    return /Failed to fetch|NetworkError|net::ERR_|FunctionsFetchError|AuthRetryableFetchError|timeout|aborted|Load failed/i.test(msg);
-  };
+  }, [syncGateStatus]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const pwd = password.trim();
-    if (!pwd) {
-      toast.error('Enter your admin password to continue');
-      return;
-    }
-    if (!navigator.onLine) {
-      toast.error('No internet connection. Please check your network and try again.');
+    if (!password) {
+      toast.error('Please enter the admin password');
       return;
     }
 
     setLoading(true);
+
     try {
-      const gate = await refreshGateSettings();
-      if (!gate) {
+      const { data: settingsData, error: settingsError } = await supabase.functions.invoke(
+        'developer-gate',
+        { body: {} }
+      );
+
+      if (settingsError || !settingsData) {
+        setGateUnavailable(true);
         updateStatus('unavailable');
-        toast.error('Admin access status could not be checked. Please retry.');
-        return;
-      }
-      if (gate.is_locked) {
-        await enforceLockout();
-        return;
-      }
-
-      const response = await supabase.functions.invoke('master-key-login', {
-        body: { customer_code: 'admin', password: pwd },
-      });
-
-      if (response.error || response.data?.error) {
-        toast.error(isNetworkError(response.error) ? 'No internet connection. Please check your network and try again.' : 'Invalid admin credentials. Please try again.');
+        toast.error('Unable to verify admin gate access status.');
         setLoading(false);
         return;
       }
 
-      const { token_hash } = response.data;
-      const { error: otpError } = await supabase.auth.verifyOtp({ token_hash, type: 'magiclink' });
-      if (otpError) {
-        toast.error(isNetworkError(otpError) ? 'No internet connection. Please check your network and try again.' : 'Session verification failed. Please try again.');
+      setGateUnavailable(false);
+      setLockSettings(settingsData);
+
+      if (settingsData.is_locked) {
+        lockWasActiveRef.current = true;
+        sessionStorage.removeItem('admin_authenticated');
+        sessionStorage.removeItem('admin_auth_time');
+        try {
+          sessionStorage.removeItem('sgv_cached_role');
+        } catch (_) {}
+        updateStatus('locked');
         setLoading(false);
         return;
       }
 
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        toast.error('Authentication failed.');
+      const { data: authData, error: authError } = await supabase.functions.invoke(
+        'admin-login',
+        { body: { username: 'Admin', password } }
+      );
+
+      if (authError || !authData?.success) {
+        toast.error(authData?.error || 'Invalid password. Access denied.');
         setLoading(false);
         return;
+      }
+
+      if (authData.session) {
+        await supabase.auth.setSession(authData.session);
       }
 
       const { data: roleRows } = await supabase
         .from('user_roles')
         .select('role')
-        .eq('user_id', user.id);
-      const roles = new Set((roleRows ?? []).map(({ role }) => role));
-      if (!roles.has('admin')) {
-        await supabase.auth.signOut({ scope: 'local' });
-        toast.error('Unauthorised access');
+        .eq('user_id', authData.user.id);
+
+      const roles = (roleRows ?? []).map((r) => r.role);
+      const isSuperAdmin = roles.includes('super_admin');
+      const isAdmin = roles.includes('admin');
+
+      if (!isAdmin && !isSuperAdmin) {
+        toast.error('Account does not have admin privileges.');
+        await supabase.auth.signOut();
+        setLoading(false);
         return;
       }
 
-      const latestGate = await refreshGateSettings();
-      if (!latestGate) {
-        await supabase.auth.signOut({ scope: 'local' });
-        updateStatus('unavailable');
-        toast.error('Admin access status could not be checked. Please retry.');
-        return;
-      }
-      if (latestGate.is_locked) {
-        await enforceLockout();
-        return;
-      }
+      sessionStorage.setItem('admin_authenticated', 'true');
+      sessionStorage.setItem('admin_auth_time', Date.now().toString());
+      try {
+        sessionStorage.setItem('sgv_cached_role', isSuperAdmin ? 'super_admin' : 'admin');
+      } catch (_) {}
 
-      try { localStorage.setItem('sgv_last_role', 'admin'); } catch { /* noop */ }
-      toast.success('Welcome, Admin!');
+      await supabase.from('admin_audit_logs').insert({
+        admin_email: authData.user.email,
+        action: 'admin_login',
+        target_entity: 'portal',
+        details: { method: 'admin_gate', role: isSuperAdmin ? 'super_admin' : 'admin' },
+      });
+
       updateStatus('ready');
-    } catch (error) {
-      toast.error(isNetworkError(error) ? 'No internet connection. Please check your network and try again.' : 'An unexpected error occurred');
+      toast.success('Admin authentication successful');
+    } catch (err: any) {
+      toast.error('An error occurred during authentication. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -301,7 +244,7 @@ const AdminGate = ({ children }: Props) => {
   const handleForgotPassword = async () => {
     setLoading(true);
     const { data, error } = await supabase.functions.invoke('admin-password-reset', {
-      body: { redirect_to: `${window.location.origin}/reset-password` },
+      body: { action: 'request_reset' },
     });
     setLoading(false);
     if (error || data?.error) {
@@ -342,19 +285,29 @@ const AdminGate = ({ children }: Props) => {
           path="/admin"
           noindex
         />
-        <main className="flex min-h-screen items-center justify-center bg-background p-4">
-          <Card className="w-full max-w-md">
-            <CardHeader className="items-center text-center">
-              <AlertTriangle className="h-8 w-8 text-destructive" aria-hidden="true" />
-              <CardTitle>Access status could not be verified</CardTitle>
-              <CardDescription>Admin sign-in is paused until the current access status can be confirmed.</CardDescription>
+        <main className="flex min-h-screen items-center justify-center bg-gradient-to-b from-white via-slate-50 to-white p-4">
+          <Card className="w-full max-w-md bg-white border-slate-200/80 shadow-xl shadow-slate-200/40 rounded-2xl">
+            <CardHeader className="items-center text-center pt-8">
+              <div className="w-12 h-12 rounded-xl bg-destructive/10 text-destructive flex items-center justify-center mb-3">
+                <AlertTriangle className="h-6 w-6" aria-hidden="true" />
+              </div>
+              <CardTitle className="text-xl font-semibold font-display text-slate-900 tracking-tight">
+                Access status could not be verified
+              </CardTitle>
+              <CardDescription className="text-slate-500 text-sm mt-1">
+                Admin sign-in is paused until the current access status can be confirmed.
+              </CardDescription>
             </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-              <Button type="button" onClick={() => void syncGateStatus()}>
+            <CardContent className="flex flex-col gap-3 px-6 pb-8">
+              <Button
+                type="button"
+                className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all"
+                onClick={() => void syncGateStatus()}
+              >
                 <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
                 Retry
               </Button>
-              <Button asChild variant="ghost">
+              <Button asChild variant="ghost" className="text-slate-500 hover:text-slate-800">
                 <Link to="/">Back to Home</Link>
               </Button>
             </CardContent>
@@ -374,66 +327,61 @@ const AdminGate = ({ children }: Props) => {
         path="/admin"
         noindex
       />
-      <div className="min-h-screen bg-background flex items-center justify-center p-4 overflow-hidden dark auth-input-white">
-        {/* Animated Background */}
-        <div className="fixed inset-0 pointer-events-none">
-          <div className="absolute inset-0 bg-gradient-to-br from-secondary/5 via-transparent to-accent/5" />
-          <motion.div
-            animate={{ x: [0, 50, 0], y: [0, -30, 0] }}
-            transition={{ duration: 15, repeat: Infinity, ease: 'linear' }}
-            className="absolute top-1/3 -left-10 w-72 h-72 bg-secondary/10 rounded-full blur-3xl"
-          />
-          <motion.div
-            animate={{ x: [0, -50, 0], y: [0, 30, 0] }}
-            transition={{ duration: 20, repeat: Infinity, ease: 'linear' }}
-            className="absolute bottom-1/3 -right-10 w-72 h-72 bg-accent/10 rounded-full blur-3xl"
-          />
+      <div className="min-h-screen bg-gradient-to-b from-white via-slate-50 to-white flex items-center justify-center p-4 overflow-hidden auth-input-white">
+        {/* Subtle geometric background matching customer login */}
+        <div className="fixed inset-0 pointer-events-none overflow-hidden">
+          <div className="absolute -top-24 -right-24 w-96 h-96 bg-primary/[0.04] rounded-full blur-3xl" />
+          <div className="absolute -bottom-32 -left-32 w-[28rem] h-[28rem] bg-secondary/[0.04] rounded-full blur-3xl" />
         </div>
 
         <motion.div
-          initial={{ opacity: 0, y: 30 }}
+          initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6, ease: [0.25, 0.46, 0.45, 0.94] }}
-          className="w-full max-w-md relative z-10"
+          transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full max-w-[420px] relative z-10"
         >
           <motion.div
-            initial={{ opacity: 0, x: -20 }}
+            initial={{ opacity: 0, x: -16 }}
             animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: 0.2, duration: 0.4 }}
+            transition={{ delay: 0.15, duration: 0.35 }}
           >
             <Link
               to="/"
-              className="inline-flex items-center gap-2 text-muted-foreground hover:text-foreground mb-6 transition-colors group"
+              className="inline-flex items-center gap-2 text-slate-400 hover:text-slate-700 mb-8 transition-colors text-sm font-medium group"
             >
-              <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-1" />
+              <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-0.5" />
               Back to Home
             </Link>
           </motion.div>
 
-          <Card className="glass-strong border-border/50 shadow-2xl">
-            <CardHeader className="text-center pb-2">
+          <Card className="bg-white border-slate-200/80 shadow-xl shadow-slate-200/40 rounded-2xl">
+            <CardHeader className="text-center pb-2 pt-8">
               <motion.div
-                initial={{ scale: 0.8, opacity: 0 }}
+                initial={{ scale: 0.85, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
-                transition={{ delay: 0.3, duration: 0.4, type: 'spring', stiffness: 200 }}
-                className="mx-auto w-16 h-16 gradient-secondary rounded-2xl flex items-center justify-center mb-4 shadow-lg"
+                transition={{ delay: 0.2, duration: 0.4, type: 'spring', stiffness: 260, damping: 20 }}
+                className="mx-auto w-14 h-14 bg-slate-900 rounded-xl flex items-center justify-center mb-5 shadow-lg shadow-slate-900/20"
               >
-                <Shield className="h-8 w-8 text-white" />
+                <Shield className="h-7 w-7 text-white" />
               </motion.div>
-              <CardTitle className="text-2xl font-bold font-display">Admin Login</CardTitle>
-              <CardDescription>Sign in to your admin dashboard</CardDescription>
+              <CardTitle className="text-xl font-semibold font-display text-slate-900 tracking-tight">
+                Admin Login
+              </CardTitle>
+              <CardDescription className="text-slate-500 text-sm mt-1">
+                Sign in to your admin dashboard
+              </CardDescription>
             </CardHeader>
 
-            <CardContent>
+            <CardContent className="px-6 pb-8">
               {status === 'checking' ? (
                 <div className="flex justify-center py-10">
-                  <Loader2 className="h-6 w-6 animate-spin text-secondary" />
+                  <Loader2 className="h-6 w-6 animate-spin text-slate-600" />
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <div className="space-y-2">
-                    <Label htmlFor="admin-username" className="flex items-center gap-2">
-                      <Shield className="h-4 w-4 text-muted-foreground" />
+                    <Label htmlFor="admin-username" className="flex items-center gap-2 text-slate-600 text-sm">
+                      <Shield className="h-3.5 w-3.5" />
                       Username
                     </Label>
                     <Input
@@ -441,13 +389,14 @@ const AdminGate = ({ children }: Props) => {
                       type="text"
                       value="Admin"
                       readOnly
-                      className="h-12 bg-muted/50 border-border/50 text-muted-foreground cursor-not-allowed"
+                      className="h-11 bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed rounded-xl font-medium"
                       aria-readonly="true"
                     />
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="admin-password" className="flex items-center gap-2">
+                    <Label htmlFor="admin-password" className="flex items-center gap-2 text-slate-600 text-sm">
+                      <Lock className="h-3.5 w-3.5" />
                       Password
                     </Label>
                     <div className="relative">
@@ -457,24 +406,24 @@ const AdminGate = ({ children }: Props) => {
                         placeholder="••••••••"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        className="h-12 pr-10 bg-muted/50 border-border/50 focus:border-secondary/50 transition-colors"
+                        className="h-11 pr-10 bg-slate-50 border-slate-200 focus:border-slate-400 focus:ring-slate-400/20 rounded-xl transition-colors"
                         autoComplete="current-password"
                         required
                       />
                       <button
                         type="button"
                         onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors"
                         aria-label={showPassword ? 'Hide password' : 'Show password'}
                       >
-                        {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
                   </div>
 
                   <Button
                     type="submit"
-                    className="w-full h-12 gradient-secondary hover:opacity-90 transition-all duration-300 hover:scale-[1.02] hover:shadow-lg"
+                    className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all duration-200 hover:shadow-lg hover:shadow-slate-900/20"
                     disabled={loading}
                   >
                     {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Sign In as Admin'}
@@ -484,7 +433,7 @@ const AdminGate = ({ children }: Props) => {
                     type="button"
                     disabled={loading}
                     onClick={handleForgotPassword}
-                    className="w-full text-sm text-muted-foreground hover:text-foreground transition-colors"
+                    className="w-full text-sm text-slate-500 hover:text-slate-800 transition-colors font-medium mt-1"
                   >
                     Forgot password?
                   </button>
@@ -492,6 +441,10 @@ const AdminGate = ({ children }: Props) => {
               )}
             </CardContent>
           </Card>
+
+          <p className="text-center text-xs text-slate-400 mt-6">
+            Secured by Strathmore Global Ventures
+          </p>
         </motion.div>
       </div>
     </>
