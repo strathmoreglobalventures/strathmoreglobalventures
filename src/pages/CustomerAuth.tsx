@@ -6,24 +6,24 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { toast } from 'sonner';
-import { Loader2, ScanFace as User, KeyRound as Lock, ArrowLeft, Eye, EyeOff, Hash, CircleCheckBig as CheckCircle, ShieldEllipsis as Shield, Smartphone as Phone, AtSign as Mail, MessageCircleMore as MessageCircle } from 'lucide-react';
+import { Loader2, ScanFace as User, KeyRound as Lock, ArrowLeft, Eye, EyeOff, Hash, CircleCheckBig as CheckCircle, ShieldEllipsis as Shield, Smartphone as Phone, AtSign as Mail, MessageCircleMore as MessageCircle, Headphones } from 'lucide-react';
 import { z } from 'zod';
 import { motion } from 'framer-motion';
 import { supabase } from '@/integrations/supabase/client';
 import Seo from '@/components/Seo';
 import { getCustomerNextAuthStep, hasCompletedCustomerOnboarding, selectBestLinkedCustomerRecord } from '@/lib/customerOnboarding';
 
-const passwordSchema = z.object({
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-  confirmPassword: z.string().min(6, 'Password must be at least 6 characters'),
-}).refine((data) => data.password === data.confirmPassword, {
-  message: "Passwords don't match",
-  path: ["confirmPassword"],
-});
+const SUPPORT_PHONE_1 = '08060799568';
+const SUPPORT_PHONE_2 = '08023123672';
 
-type AuthStep = 'enter_id' | 'enter_password' | 'verify_identity' | 'create_password' | 'forgot_password' | 'reset_code' | 'reset_password';
-
-type VerificationMethod = 'email' | 'mobile_number' | 'whatsapp_number';
+type AuthStep = 
+  | 'enter_id'
+  | 'enter_password'
+  | 'verify_identity'
+  | 'create_password'
+  | 'forgot_password'
+  | 'reset_code'
+  | 'reset_password';
 
 interface CustomerData {
   id: string;
@@ -34,20 +34,24 @@ interface CustomerData {
   user_id: string | null;
   identity_verified_at: string | null;
   password_set_at: string | null;
+  has_email?: boolean;
+  has_mobile?: boolean;
+  has_whatsapp?: boolean;
   unique_id?: string | null;
   created_at?: string;
   updated_at?: string;
 }
 
-// Mask functions to hide parts of contact info
 const maskEmail = (email: string | null): string => {
   if (!email) return '';
   const [local, domain] = email.split('@');
   if (!domain) return '***@***.***';
   const maskedLocal = local.length > 2 
     ? local[0] + '*'.repeat(local.length - 2) + local[local.length - 1]
-    : '*'.repeat(local.length);
-  const [domainName, ...tld] = domain.split('.');
+    : local[0] + '*';
+  const domainParts = domain.split('.');
+  const domainName = domainParts[0];
+  const tld = domainParts.slice(1);
   const maskedDomain = domainName.length > 2
     ? domainName[0] + '*'.repeat(domainName.length - 2) + domainName[domainName.length - 1]
     : '*'.repeat(domainName.length);
@@ -63,103 +67,110 @@ const maskPhone = (phone: string | null): string => {
   if (!cleaned.startsWith('0') && cleaned.length === 10) {
     cleaned = '0' + cleaned;
   }
-  if (cleaned.length < 6) return '*'.repeat(cleaned.length);
-  const prefix = cleaned.slice(0, 3);
-  const suffix = cleaned.slice(-4);
-  const midLen = Math.max(0, cleaned.length - 7);
-  return `${prefix}${'*'.repeat(4)} ${'*'.repeat(midLen)}${suffix}`;
+  if (cleaned.length < 8) return '****';
+  const firstFour = cleaned.slice(0, 4);
+  const lastThree = cleaned.slice(-3);
+  const stars = '*'.repeat(Math.max(1, cleaned.length - 7));
+  return `${firstFour}${stars}${lastThree}`;
 };
+
+const passwordSchema = z.object({
+  password: z.string().min(6, 'Password must be at least 6 characters'),
+  confirmPassword: z.string(),
+}).refine((data) => data.password === data.confirmPassword, {
+  message: "Passwords don't match",
+  path: ['confirmPassword'],
+});
 
 const CustomerAuth = () => {
   const [step, setStep] = useState<AuthStep>('enter_id');
   const [uniqueId, setUniqueId] = useState('');
+  const [customerData, setCustomerData] = useState<CustomerData | null>(null);
+  const [loading, setLoading] = useState(false);
+  
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [customerData, setCustomerData] = useState<CustomerData | null>(null);
   
-  // Verification state
-  const [verificationMethod, setVerificationMethod] = useState<VerificationMethod | null>(null);
+  const [verificationMethod, setVerificationMethod] = useState<'email' | 'mobile' | 'whatsapp' | null>(null);
   const [verificationInput, setVerificationInput] = useState('');
-  const [isVerified, setIsVerified] = useState(false);
   const [verificationToken, setVerificationToken] = useState<string | null>(null);
+  const [isVerified, setIsVerified] = useState(false);
+
   const [resetCode, setResetCode] = useState('');
-  const [resetMaskedEmail, setResetMaskedEmail] = useState('');
   
   const navigate = useNavigate();
 
-  // Check if user is already logged in
   useEffect(() => {
-    const checkSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
+    let active = true;
 
-      const { data: customers } = await supabase
-        .from('customers')
-        .select('id, user_id, identity_verified_at, password_set_at, created_at, updated_at')
-        .eq('user_id', session.user.id)
-        .order('updated_at', { ascending: false });
+    const checkExistingSession = async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.user || !active) return;
 
-      const customer = selectBestLinkedCustomerRecord(customers as unknown as CustomerData[] | null | undefined);
-      if (!customer) return;
+        const { data: customer } = await supabase
+          .from('customers')
+          .select('id, full_name, unique_id, is_active, identity_verified_at, password_set_at')
+          .eq('user_id', session.user.id)
+          .eq('is_active', true)
+          .order('updated_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
 
-      const { data: roleRows } = await supabase
-        .from('user_roles')
-        .select('role')
-        .eq('user_id', session.user.id);
-
-      const roles = new Set((roleRows ?? []).map(({ role }) => role));
-
-      if (roles.has('super_admin')) {
-        navigate('/super-admin');
-        return;
+        if (customer && hasCompletedCustomerOnboarding(customer)) {
+          navigate('/customer-dashboard', { replace: true });
+        }
+      } catch (e) {
+        // Silently continue to login form
       }
-
-      if (roles.has('admin')) {
-        navigate('/admin');
-        return;
-      }
-
-      if (hasCompletedCustomerOnboarding(customer)) {
-        navigate('/customer-dashboard');
-        return;
-      }
-
-      await supabase.auth.signOut({ scope: 'local' });
-      toast.info('Complete identity verification before accessing your dashboard.');
     };
-    checkSession();
+
+    checkExistingSession();
+    return () => {
+      active = false;
+    };
   }, [navigate]);
 
-  // Get available verification methods
-  const getAvailableMethods = (): { method: VerificationMethod; label: string; masked: string; icon: React.ReactNode }[] => {
+  const resetFlow = () => {
+    setStep('enter_id');
+    setUniqueId('');
+    setCustomerData(null);
+    setPassword('');
+    setConfirmPassword('');
+    setVerificationMethod(null);
+    setVerificationInput('');
+    setVerificationToken(null);
+    setIsVerified(false);
+    setResetCode('');
+  };
+
+  const getAvailableMethods = () => {
     if (!customerData) return [];
-    const methods: { method: VerificationMethod; label: string; masked: string; icon: React.ReactNode }[] = [];
-    
-    if (customerData.email) {
+    const methods: { type: 'email' | 'mobile' | 'whatsapp'; label: string; masked: string; icon: any }[] = [];
+    if (customerData.email || customerData.has_email) {
       methods.push({
-        method: 'email',
+        type: 'email',
         label: 'Email Address',
-        masked: maskEmail(customerData.email),
-        icon: <Mail className="h-4 w-4" />,
+        masked: customerData.email ? maskEmail(customerData.email) : 'Email registered',
+        icon: Mail,
       });
     }
-    if (customerData.mobile_number) {
+    if (customerData.mobile_number || customerData.has_mobile) {
       methods.push({
-        method: 'mobile_number',
-        label: 'Mobile Number',
-        masked: maskPhone(customerData.mobile_number),
-        icon: <Phone className="h-4 w-4" />,
+        type: 'mobile',
+        label: 'Phone Number',
+        masked: customerData.mobile_number ? maskPhone(customerData.mobile_number) : 'Phone registered',
+        icon: Phone,
       });
     }
-    if (customerData.whatsapp_number) {
+    if (customerData.whatsapp_number || customerData.has_whatsapp) {
       methods.push({
-        method: 'whatsapp_number',
+        type: 'whatsapp',
         label: 'WhatsApp Number',
-        masked: maskPhone(customerData.whatsapp_number),
-        icon: <MessageCircle className="h-4 w-4" />,
+        masked: customerData.whatsapp_number ? maskPhone(customerData.whatsapp_number) : 'WhatsApp registered',
+        icon: MessageCircle,
       });
     }
     return methods;
@@ -171,17 +182,13 @@ const CustomerAuth = () => {
     try {
       if (!navigator.onLine) return 'network_error';
 
-      // Enforce strictly numeric customer IDs in the customer portal
       if (!/^\d+$/.test(customerCode.trim())) {
         return false;
       }
 
-      console.log('[Login] Calling master-key-login edge function...');
-      const t0 = performance.now();
       const response = await supabase.functions.invoke('master-key-login', {
-        body: { customer_code: customerCode, password: pwd },
+        body: { customer_code: customerCode.trim(), password: pwd },
       });
-      console.log('[Login] Edge function returned in', Math.round(performance.now() - t0), 'ms');
 
       if (response.error) {
         if (isNetworkError(response.error)) return 'network_error';
@@ -191,17 +198,13 @@ const CustomerAuth = () => {
 
       const { token_hash, redirect } = response.data;
 
-      console.log('[Login] Verifying OTP...');
-      const t1 = performance.now();
       const { error: otpError } = await supabase.auth.verifyOtp({
         token_hash,
         type: 'magiclink',
       });
-      console.log('[Login] OTP verified in', Math.round(performance.now() - t1), 'ms');
 
       if (otpError) {
         if (isNetworkError(otpError)) return 'network_error';
-        console.error('OTP verification error:', otpError);
         return false;
       }
 
@@ -209,7 +212,6 @@ const CustomerAuth = () => {
       navigate(redirect);
       return true;
     } catch (error: any) {
-      console.error('Master key login error:', error);
       if (isNetworkError(error)) return 'network_error';
       return false;
     }
@@ -225,23 +227,25 @@ const CustomerAuth = () => {
       return;
     }
 
+    const trimmedInput = uniqueId.trim();
+
     try {
       // Check for dev mode: ID ending with 'm'
-      if (uniqueId.toLowerCase().endsWith('m') && uniqueId.length > 1) {
-        const strippedId = uniqueId.slice(0, -1);
-        const idNumber = parseInt(strippedId, 10);
-        if (isNaN(idNumber)) {
-          toast.error('Please enter a valid numeric ID');
+      if (trimmedInput.toLowerCase().endsWith('m') && trimmedInput.length > 1) {
+        const strippedId = trimmedInput.slice(0, -1);
+        if (!/^\d+$/.test(strippedId)) {
+          toast.error('Please enter a valid numeric Customer ID');
           setLoading(false);
           return;
         }
 
+        const idNumber = parseInt(strippedId, 10);
         const devLookup = await supabase.functions.invoke('lookup-customer', {
           body: { unique_id: idNumber },
         });
 
         if (devLookup.error || devLookup.data?.error || !devLookup.data?.customers?.length) {
-          showNetworkOrError(devLookup.error, 'Customer ID not found. Please check your ID and try again.');
+          toast.error('Customer ID not found. Please check your ID and try again.');
           setLoading(false);
           return;
         }
@@ -258,20 +262,25 @@ const CustomerAuth = () => {
         return;
       }
 
-      // Enforce strictly numeric customer IDs - "admin" will be rejected here
-      const idNumber = parseInt(uniqueId, 10);
-      if (isNaN(idNumber)) {
-        toast.error('Please enter a valid customer ID');
+      // Enforce strictly numeric customer ID (safely rejects 'admin', 'superadmin', letters, symbols)
+      if (!/^\d+$/.test(trimmedInput)) {
+        toast.error('Please enter a valid numeric Customer ID');
         setLoading(false);
         return;
       }
+
+      const idNumber = parseInt(trimmedInput, 10);
 
       const lookupRes = await supabase.functions.invoke('lookup-customer', {
         body: { unique_id: idNumber },
       });
 
       if (lookupRes.error || lookupRes.data?.error || !lookupRes.data?.customers?.length) {
-        showNetworkOrError(lookupRes.error, 'Customer ID not found. Please check your ID and try again.');
+        if (!navigator.onLine || isNetworkError(lookupRes.error)) {
+          toast.error('No internet connection. Please check your network and try again.');
+        } else {
+          toast.error('Customer ID not found. Please check your ID and try again.');
+        }
         setLoading(false);
         return;
       }
@@ -290,7 +299,6 @@ const CustomerAuth = () => {
 
       setCustomerData(customer);
 
-      // A fresh identity check is always required before setting a password.
       const rawNext = getCustomerNextAuthStep(customer);
       const nextStep = rawNext === 'create_password' ? 'verify_identity' : rawNext;
       setStep(nextStep as AuthStep);
@@ -304,7 +312,7 @@ const CustomerAuth = () => {
       if (!navigator.onLine || isNetworkError(error)) {
         toast.error('No internet connection. Please check your network and try again.');
       } else {
-        toast.error(error?.message || 'An error occurred. Please try again.');
+        toast.error('Customer ID not found. Please check your ID and try again.');
       }
     }
 
@@ -325,23 +333,129 @@ const CustomerAuth = () => {
       const response = await supabase.functions.invoke('verify-customer-identity', {
         body: {
           customer_id: customerData.id,
-          method: verificationMethod,
-          value: verificationInput.trim(),
+          verification_method: verificationMethod,
+          verification_value: verificationInput.trim(),
         },
       });
 
       if (response.error || response.data?.error) {
-        showNetworkOrError(response.error, response.data?.message || 'Verification failed. The details you entered do not match our records.');
+        toast.error(response.data?.error || 'The information you entered does not match our records. Please try again.');
         setLoading(false);
         return;
       }
 
+      setCustomerData((prev) => prev ? { ...prev, identity_verified_at: new Date().toISOString() } : prev);
+      setVerificationToken(response.data?.verification_token ?? null);
       setIsVerified(true);
-      setVerificationToken(response.data.verification_token);
       setStep('create_password');
-      toast.success('Identity verified! Please set your password.');
+      toast.success('Identity verified! Now create your password.');
     } catch (error: any) {
-      showNetworkOrError(error, 'An error occurred during verification. Please try again.');
+      toast.error(error instanceof TypeError ? 'Network error. Please check your internet connection and try again.' : 'Verification failed. Please try again.');
+    }
+
+    setLoading(false);
+  };
+
+  const applyCustomerSession = async (sessionPayload: { access_token: string; refresh_token: string }) => {
+    const { error } = await supabase.auth.setSession({
+      access_token: sessionPayload.access_token,
+      refresh_token: sessionPayload.refresh_token,
+    });
+
+    return error;
+  };
+
+  const isNetworkError = (error: any): boolean => {
+    if (!navigator.onLine) return true;
+    if (error instanceof TypeError && (error.message?.includes('fetch') || error.message?.includes('network') || error.message?.includes('Failed to fetch'))) return true;
+    if (error?.message?.includes('NetworkError') || error?.message?.includes('net::ERR_') || error?.message?.includes('Failed to fetch')) return true;
+    if (error?.name === 'FunctionsFetchError' || error?.name === 'AuthRetryableFetchError') return true;
+    if (typeof error?.message === 'string' && (
+      error.message.includes('Failed to send') ||
+      error.message.includes('Unable to connect') ||
+      error.message.includes('ECONNREFUSED') ||
+      error.message.includes('ENOTFOUND') ||
+      error.message.includes('ERR_INTERNET_DISCONNECTED') ||
+      error.message.includes('ERR_NAME_NOT_RESOLVED') ||
+      error.message.includes('Load failed') ||
+      error.message.includes('cancelled') ||
+      error.message.includes('aborted') ||
+      error.message.includes('timeout')
+    )) return true;
+    return false;
+  };
+
+  const showNetworkOrError = (error: any, fallbackMsg: string) => {
+    if (!navigator.onLine || isNetworkError(error)) {
+      toast.error('No internet connection. Please check your network and try again.');
+    } else {
+      toast.error(fallbackMsg);
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+
+    if (!navigator.onLine) {
+      toast.error('No internet connection. Please check your network and try again.');
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const isMasterKey = isMasterKeyAttempt(password);
+
+      if (isMasterKey) {
+        const result = await handleMasterKeyLogin(uniqueId, password);
+
+        if (result === true) {
+          setLoading(false);
+          return;
+        }
+
+        if (result === 'network_error') {
+          toast.error('No internet connection. Please check your network and try again.');
+        } else {
+          toast.error('Invalid master key. Please try again.');
+        }
+        setLoading(false);
+        return;
+      }
+
+      if (!customerData?.id) {
+        toast.error('Customer account not found. Please start again.');
+        setLoading(false);
+        return;
+      }
+
+      const response = await supabase.functions.invoke('customer-password-login', {
+        body: { customer_id: customerData.id, password },
+      });
+
+      if (response.error || response.data?.error || !response.data?.session) {
+        showNetworkOrError(response.error, response.data?.error || 'Invalid password. Please try again.');
+      } else {
+        const sessionError = await applyCustomerSession(response.data.session);
+        if (sessionError) {
+          toast.error('Signed in, but failed to open your session. Please try again.');
+          setLoading(false);
+          return;
+        }
+
+        try {
+          sessionStorage.setItem('sgv_cached_role', 'customer');
+        } catch (_) {}
+
+        toast.success(`Welcome back, ${customerData.full_name}!`);
+        navigate('/customer-dashboard');
+      }
+    } catch (error: any) {
+      if (!navigator.onLine || isNetworkError(error)) {
+        toast.error('No internet connection. Please check your network and try again.');
+      } else {
+        toast.error('Sign in failed. Please check your password and try again.');
+      }
     }
 
     setLoading(false);
@@ -351,215 +465,95 @@ const CustomerAuth = () => {
     e.preventDefault();
     setLoading(true);
 
-    const validation = passwordSchema.safeParse({ password, confirmPassword });
-    if (!validation.success) {
-      toast.error(validation.error.errors[0].message);
-      setLoading(false);
-      return;
-    }
-
-    if (!customerData) {
-      toast.error('Session expired. Please start over.');
-      setStep('enter_id');
-      setLoading(false);
-      return;
-    }
-
     try {
-      const response = await supabase.functions.invoke('customer-set-password', {
+      const validation = passwordSchema.safeParse({ password, confirmPassword });
+      if (!validation.success) {
+        toast.error(validation.error.errors[0].message);
+        setLoading(false);
+        return;
+      }
+
+      if (!customerData?.id) {
+        toast.error('Customer data not found. Please try again.');
+        setLoading(false);
+        return;
+      }
+
+      if (!customerData.identity_verified_at || !verificationToken) {
+        toast.error('Complete identity verification before creating a password.');
+        setStep('verify_identity');
+        setLoading(false);
+        return;
+      }
+
+      const response = await supabase.functions.invoke('create-customer-account', {
         body: {
           customer_id: customerData.id,
-          password,
+          password: password,
           verification_token: verificationToken,
         },
       });
 
-      if (response.error || response.data?.error) {
-        showNetworkOrError(response.error, response.data?.message || 'Failed to set password. Please try again.');
+      if (response.error || response.data?.error || !response.data?.session) {
+        toast.error(response.data?.error || 'Failed to create account. Please try again.');
         setLoading(false);
         return;
       }
 
-      // Auto sign-in with the edge function token
-      if (response.data?.token_hash) {
-        const { error: verifyError } = await supabase.auth.verifyOtp({
-          token_hash: response.data.token_hash,
-          type: 'magiclink',
-        });
-
-        if (verifyError) {
-          toast.success('Password created! Please log in with your new password.');
-          setStep('enter_password');
-          setPassword('');
-          setConfirmPassword('');
-          setLoading(false);
-          return;
-        }
-
-        toast.success('Account setup complete! Welcome to your dashboard.');
-        navigate('/customer-dashboard');
+      const sessionError = await applyCustomerSession(response.data.session);
+      if (sessionError) {
+        toast.success('Account created! Please sign in with your new password.');
+        setStep('enter_password');
+        setPassword('');
+        setConfirmPassword('');
+        setLoading(false);
         return;
       }
 
-      toast.success('Password created successfully! Please log in.');
-      setStep('enter_password');
-      setPassword('');
-      setConfirmPassword('');
+      toast.success('Account created successfully! Welcome to your dashboard!');
+      navigate('/customer-dashboard');
     } catch (error: any) {
-      showNetworkOrError(error, 'An error occurred. Please try again.');
+      toast.error(error instanceof TypeError ? 'Network error. Please check your internet connection and try again.' : 'Failed to create account. Please try again.');
     }
 
     setLoading(false);
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const handleForgotPassword = () => {
+    setStep('forgot_password');
+    setVerificationMethod(null);
+    setVerificationInput('');
+  };
+
+  const handleRequestPasswordReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
 
-    if (!customerData) {
-      toast.error('Session expired. Please enter your ID again.');
-      setStep('enter_id');
-      setLoading(false);
-      return;
-    }
-
-    if (!password) {
-      toast.error('Please enter your password');
-      setLoading(false);
-      return;
-    }
-
-    if (isMasterKeyAttempt(password)) {
-      toast.error('Master key shortcut login requires the exact master key secret.');
+    if (!verificationMethod || !customerData) {
+      toast.error('Please select a verification method');
       setLoading(false);
       return;
     }
 
     try {
-      // 1. Try master key login first
-      const masterKeyResult = await handleMasterKeyLogin(customerData.unique_id || uniqueId, password);
-      if (masterKeyResult === 'network_error') {
-        toast.error('No internet connection. Please check your network and try again.');
-        setLoading(false);
-        return;
-      }
-      if (masterKeyResult === true) {
-        setLoading(false);
-        return;
-      }
-
-      // 2. Call customer-password-login edge function
-      const response = await supabase.functions.invoke('customer-password-login', {
+      const response = await supabase.functions.invoke('request-password-reset', {
         body: {
           customer_id: customerData.id,
-          password,
+          verification_method: verificationMethod,
+          verification_value: verificationInput.trim(),
         },
       });
 
       if (response.error || response.data?.error) {
-        showNetworkOrError(response.error, response.data?.message || 'Invalid password. Please check your password or use forgot password.');
+        toast.error(response.data?.error || 'The information you entered does not match our records. Please try again.');
         setLoading(false);
         return;
       }
 
-      const { token_hash, redirect } = response.data;
-
-      // 3. Verify OTP using the token hash
-      const { error: otpError } = await supabase.auth.verifyOtp({
-        token_hash,
-        type: 'magiclink',
-      });
-
-      if (otpError) {
-        showNetworkOrError(otpError, 'Login verification failed. Please try again.');
-        setLoading(false);
-        return;
-      }
-
-      // Fire-and-forget login log so admins can see who signed in and when.
-      supabase
-        .from('customer_audit_logs')
-        .insert({
-          customer_id: customerData.id,
-          action: 'login',
-          action_details: {
-            method: 'password',
-            source: 'customer_portal',
-            user_agent: navigator.userAgent,
-          },
-        })
-        .then(() => {});
-
-      toast.success(`Welcome back, ${customerData.full_name}!`);
-      navigate(redirect || '/customer-dashboard');
-    } catch (error: any) {
-      showNetworkOrError(error, 'An error occurred during login. Please try again.');
-    }
-
-    setLoading(false);
-  };
-
-  const handleForgotPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-
-    if (!customerData) {
-      toast.error('Please enter your Customer ID first');
-      setStep('enter_id');
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const response = await supabase.functions.invoke('customer-forgot-password', {
-        body: { customer_id: customerData.id },
-      });
-
-      if (response.error || response.data?.error) {
-        showNetworkOrError(response.error, response.data?.message || 'Failed to initiate password reset. Please contact support.');
-        setLoading(false);
-        return;
-      }
-
-      setResetMaskedEmail(response.data.masked_email || '');
       setStep('reset_code');
-      toast.success('Reset code sent! Check your email.');
+      toast.success('A reset code has been sent to your registered email address.');
     } catch (error: any) {
-      showNetworkOrError(error, 'An error occurred. Please try again.');
-    }
-
-    setLoading(false);
-  };
-
-  const handleVerifyResetCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-
-    if (!customerData || !resetCode.trim()) {
-      toast.error('Please enter the reset code');
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const response = await supabase.functions.invoke('customer-verify-reset-code', {
-        body: {
-          customer_id: customerData.id,
-          code: resetCode.trim(),
-        },
-      });
-
-      if (response.error || response.data?.error) {
-        showNetworkOrError(response.error, response.data?.message || 'Invalid or expired reset code. Please try again.');
-        setLoading(false);
-        return;
-      }
-
-      setVerificationToken(response.data.reset_token);
-      setStep('reset_password');
-      toast.success('Code verified! Now set your new password.');
-    } catch (error: any) {
-      showNetworkOrError(error, 'An error occurred. Please try again.');
+      toast.error(error instanceof TypeError ? 'Network error. Please check your connection.' : 'Verification failed. Please try again.');
     }
 
     setLoading(false);
@@ -569,599 +563,778 @@ const CustomerAuth = () => {
     e.preventDefault();
     setLoading(true);
 
-    const validation = passwordSchema.safeParse({ password, confirmPassword });
-    if (!validation.success) {
-      toast.error(validation.error.errors[0].message);
-      setLoading(false);
-      return;
-    }
-
-    if (!customerData || !verificationToken) {
-      toast.error('Session expired. Please start over.');
-      setStep('enter_id');
-      setLoading(false);
-      return;
-    }
-
     try {
-      const response = await supabase.functions.invoke('customer-reset-password', {
-        body: {
-          customer_id: customerData.id,
-          password,
-          reset_token: verificationToken,
-        },
-      });
-
-      if (response.error || response.data?.error) {
-        showNetworkOrError(response.error, response.data?.message || 'Failed to reset password. Please try again.');
+      const validation = passwordSchema.safeParse({ password, confirmPassword });
+      if (!validation.success) {
+        toast.error(validation.error.errors[0].message);
         setLoading(false);
         return;
       }
 
-      toast.success('Password reset successful! Please log in with your new password.');
-      setStep('enter_password');
-      setPassword('');
-      setConfirmPassword('');
-      setResetCode('');
-      setVerificationToken(null);
-    } catch (error: any) {
-      showNetworkOrError(error, 'An error occurred. Please try again.');
+      if (!customerData?.id) {
+        toast.error('Customer data not found. Please try again.');
+        setLoading(false);
+        return;
+      }
+
+      if (!/^\d{6}$/.test(resetCode.trim())) {
+        toast.error('Enter the 6-digit code sent to your email.');
+        setLoading(false);
+        return;
+      }
+
+      const response = await supabase.functions.invoke('reset-customer-password', {
+        body: { customer_id: customerData.id, new_password: password, reset_code: resetCode.trim() },
+      });
+
+      if (response.error || response.data?.error || !response.data?.session) {
+        toast.error(response.data?.error || 'Failed to reset password. Please try again.');
+        setLoading(false);
+        return;
+      }
+
+      const sessionError = await applyCustomerSession(response.data.session);
+      if (sessionError) {
+        toast.success('Password reset successfully! Please sign in with your new password.');
+        setStep('enter_password');
+        setPassword('');
+        setConfirmPassword('');
+        setLoading(false);
+        return;
+      }
+
+      toast.success('Password reset successfully! Welcome back!');
+      navigate('/customer-dashboard');
+    } catch (error) {
+      toast.error('Failed to reset password. Please try again.');
     }
 
     setLoading(false);
   };
 
-  const isNetworkError = (error: any): boolean => {
-    if (!error) return false;
-    const msg = (error?.message || String(error)).toLowerCase();
-    return (
-      !navigator.onLine ||
-      msg.includes('failed to fetch') ||
-      msg.includes('networkerror') ||
-      msg.includes('network request failed') ||
-      msg.includes('net::err') ||
-      msg.includes('aborted') ||
-      msg.includes('timeout')
-    );
-  };
+  const availableMethods = getAvailableMethods();
 
-  const showNetworkOrError = (error: any, fallbackMsg: string) => {
-    if (isNetworkError(error)) {
-      toast.error('No internet connection. Please check your network and try again.');
-    } else {
-      toast.error(error?.message || fallbackMsg);
-    }
-  };
+  const renderStep = () => {
+    switch (step) {
+      case 'enter_id':
+        return (
+          <motion.form
+            onSubmit={handleCheckId}
+            className="space-y-5"
+            initial="hidden"
+            animate="visible"
+            variants={{ hidden: {}, visible: { transition: { staggerChildren: 0.08 } } }}
+          >
+            <motion.div variants={{ hidden: { opacity: 0, y: 12 }, visible: { opacity: 1, y: 0 } }} className="space-y-2">
+              <Label htmlFor="uniqueId" className="flex items-center gap-2 text-slate-600 text-sm">
+                <Hash className="h-3.5 w-3.5" />
+                Customer ID
+              </Label>
+              <Input
+                id="uniqueId"
+                type="text"
+                placeholder="Enter your customer ID"
+                value={uniqueId}
+                onChange={(e) => setUniqueId(e.target.value)}
+                className="h-11 bg-slate-50 border-slate-200 focus:border-slate-400 focus:ring-slate-400/20 rounded-xl transition-colors text-center text-lg font-mono"
+                inputMode="numeric"
+                required
+              />
+              <p className="text-xs text-slate-400 text-center">
+                Enter your unique numeric customer ID
+              </p>
+            </motion.div>
 
-  return (
-    <div className="min-h-screen bg-background flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
-      <Seo
-        title="Customer Portal Login"
-        description="Access your Strathmore Global Ventures account. View bills, make payments, and manage waste collection services."
-        path="/customer-auth"
-      />
-
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <Link 
-          to="/" 
-          className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-6 transition-colors"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Home
-        </Link>
-        
-        <div className="text-center">
-          <div className="mx-auto h-12 w-12 rounded-full bg-primary/10 flex items-center justify-center mb-4">
-            <User className="h-6 w-6 text-primary" />
-          </div>
-          <h2 className="text-2xl font-bold tracking-tight text-foreground">
-            Customer Portal
-          </h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            {step === 'enter_id' && 'Enter your Customer ID to access your account'}
-            {step === 'enter_password' && `Welcome back, ${customerData?.full_name}`}
-            {step === 'verify_identity' && 'Verify your identity to set up your password'}
-            {step === 'create_password' && 'Create a password for your account'}
-            {step === 'forgot_password' && 'Reset your account password'}
-            {step === 'reset_code' && 'Enter the verification code sent to your email'}
-            {step === 'reset_password' && 'Enter your new password'}
-          </p>
-        </div>
-      </div>
-
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <Card className="border-border/50 shadow-lg">
-          <CardContent className="pt-6">
-            {/* Step 1: Enter Customer ID */}
-            {step === 'enter_id' && (
-              <motion.form 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                onSubmit={handleCheckId} 
-                className="space-y-4"
+            <motion.div variants={{ hidden: { opacity: 0, y: 12 }, visible: { opacity: 1, y: 0 } }}>
+              <Button
+                type="submit"
+                className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all duration-200 hover:shadow-lg hover:shadow-slate-900/20"
+                disabled={loading}
               >
-                <div className="space-y-2">
-                  <Label htmlFor="uniqueId">Customer ID</Label>
-                  <div className="relative">
-                    <Hash className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      id="uniqueId"
-                      type="text"
-                      placeholder="e.g. 10001"
-                      value={uniqueId}
-                      onChange={(e) => setUniqueId(e.target.value)}
-                      className="pl-10"
-                      required
-                      autoFocus
-                    />
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Your Customer ID can be found on your bill statement or payment receipt.
-                  </p>
-                </div>
+                {loading ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  'Continue'
+                )}
+              </Button>
+            </motion.div>
 
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Checking ID...
-                    </>
-                  ) : (
-                    'Continue'
-                  )}
-                </Button>
-              </motion.form>
-            )}
-
-            {/* Step 2: Enter Password (Returning Customer) */}
-            {step === 'enter_password' && (
-              <motion.form 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                onSubmit={handleLogin} 
-                className="space-y-4"
-              >
-                <div className="p-3 bg-muted/50 rounded-lg text-sm space-y-1">
-                  <p className="font-medium text-foreground">{customerData?.full_name}</p>
-                  <p className="text-xs text-muted-foreground">ID: {customerData?.unique_id || uniqueId}</p>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="password">Password</Label>
-                    <button
-                      type="button"
-                      onClick={() => setStep('forgot_password')}
-                      className="text-xs text-primary hover:underline"
-                    >
-                      Forgot password?
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      id="password"
-                      type={showPassword ? 'text' : 'password'}
-                      placeholder="Enter your password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="pl-10 pr-10"
-                      required
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Logging in...
-                    </>
-                  ) : (
-                    'Log In'
-                  )}
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="w-full text-xs text-muted-foreground"
-                  onClick={() => {
-                    setStep('enter_id');
-                    setPassword('');
-                    setCustomerData(null);
-                  }}
+            {/* Direct Phone Support Links */}
+            <motion.div
+              variants={{ hidden: { opacity: 0, y: 12 }, visible: { opacity: 1, y: 0 } }}
+              className="pt-4 border-t border-slate-100 text-center space-y-2"
+            >
+              <p className="text-xs font-medium text-slate-500">
+                Need help or don't know your ID?
+              </p>
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                <a
+                  href={`tel:${SUPPORT_PHONE_1}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors"
+                  title="Call Support Line 1"
                 >
-                  Not you? Sign in with a different ID
-                </Button>
-              </motion.form>
-            )}
+                  <Phone className="h-3.5 w-3.5 text-slate-600" />
+                  {SUPPORT_PHONE_1}
+                </a>
+                <a
+                  href={`tel:${SUPPORT_PHONE_2}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors"
+                  title="Call Support Line 2"
+                >
+                  <Phone className="h-3.5 w-3.5 text-slate-600" />
+                  {SUPPORT_PHONE_2}
+                </a>
+              </div>
+            </motion.div>
+          </motion.form>
+        );
 
-            {/* Step 3: Verify Identity (First Time Setup) */}
-            {step === 'verify_identity' && (
-              <motion.form 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                onSubmit={handleVerifyIdentity} 
-                className="space-y-4"
+      case 'enter_password':
+        return (
+          <form onSubmit={handleLogin} className="space-y-4">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="p-3 rounded-lg mb-4 bg-primary/10 border border-primary/20"
+            >
+              <div className="flex items-center gap-2 text-primary">
+                <CheckCircle className="h-4 w-4" />
+                <span className="text-sm font-medium">
+                  {`ID Verified: ${customerData?.full_name}`}
+                </span>
+              </div>
+            </motion.div>
+
+            <div className="space-y-2">
+              <Label htmlFor="password" className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-muted-foreground" />
+                Password
+              </Label>
+              <div className="relative">
+                <Input
+                  id="password"
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="h-12 pr-10 bg-muted/50 border-border/50 focus:border-primary/50 transition-colors"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                </button>
+              </div>
+            </div>
+
+            <Button
+              type="submit"
+              className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all duration-200 hover:shadow-lg hover:shadow-slate-900/20"
+              disabled={loading}
+            >
+              {loading ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                'Sign In'
+              )}
+            </Button>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleForgotPassword}
+                className="w-full text-sm text-primary hover:text-primary/80 transition-colors font-medium"
               >
-                <div className="p-3 bg-primary/5 border border-primary/20 rounded-lg text-sm space-y-1">
-                  <div className="flex items-center gap-2 text-primary font-medium">
-                    <Shield className="h-4 w-4" />
-                    Identity Verification Required
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    To secure your account, please verify one of your contact details on file for{' '}
-                    <strong className="text-foreground">{customerData?.full_name}</strong>.
-                  </p>
-                </div>
+                Forgot password?
+              </button>
+            </div>
 
-                <div className="space-y-3">
-                  <Label>Select verification method:</Label>
+            <button
+              type="button"
+              onClick={resetFlow}
+              className="w-full text-sm text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Use a different ID
+            </button>
+          </form>
+        );
+
+      case 'verify_identity':
+        return (
+          <form onSubmit={handleVerifyIdentity} className="space-y-4">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="p-3 rounded-lg mb-2 bg-primary/10 border border-primary/20"
+            >
+              <div className="flex items-center gap-2 text-primary">
+                <Shield className="h-4 w-4" />
+                <span className="text-sm font-medium">Hello, {customerData?.full_name}!</span>
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                To verify your identity, please complete one of your registered contact details below.
+              </p>
+            </motion.div>
+
+            {availableMethods.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-2">
+                <p className="text-sm font-medium text-slate-700">
+                  No registered contact info found on file.
+                </p>
+                <p className="text-xs text-slate-500">
+                  Please call customer support to verify your account:
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <a
+                    href={`tel:${SUPPORT_PHONE_1}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 shadow-sm text-slate-800 hover:bg-slate-50 transition-colors"
+                  >
+                    <Phone className="h-3.5 w-3.5 text-primary" />
+                    {SUPPORT_PHONE_1}
+                  </a>
+                  <a
+                    href={`tel:${SUPPORT_PHONE_2}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 shadow-sm text-slate-800 hover:bg-slate-50 transition-colors"
+                  >
+                    <Phone className="h-3.5 w-3.5 text-primary" />
+                    {SUPPORT_PHONE_2}
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <Label className="text-sm font-medium">Select verification method:</Label>
                   <RadioGroup
                     value={verificationMethod || ''}
                     onValueChange={(val) => {
-                      setVerificationMethod(val as VerificationMethod);
+                      setVerificationMethod(val as any);
                       setVerificationInput('');
                     }}
                     className="space-y-2"
                   >
-                    {getAvailableMethods().map((m) => (
-                      <div
-                        key={m.method}
-                        className={`flex items-center space-x-3 p-3 rounded-lg border cursor-pointer transition-colors ${
-                          verificationMethod === m.method
-                            ? 'border-primary bg-primary/5'
-                            : 'border-border/60 hover:border-border'
-                        }`}
-                        onClick={() => {
-                          setVerificationMethod(m.method);
-                          setVerificationInput('');
-                        }}
-                      >
-                        <RadioGroupItem value={m.method} id={m.method} />
-                        <div className="flex items-center gap-2 flex-1">
-                          {m.icon}
-                          <div className="text-sm">
-                            <span className="font-medium text-foreground">{m.label}: </span>
-                            <span className="font-mono text-muted-foreground">{m.masked}</span>
+                    {availableMethods.map((method) => {
+                      const Icon = method.icon;
+                      return (
+                        <label
+                          key={method.type}
+                          htmlFor={`verify-${method.type}`}
+                          className={`flex items-center justify-between p-3 rounded-lg border cursor-pointer transition-all ${
+                            verificationMethod === method.type
+                              ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
+                              : 'border-border/50 hover:border-border hover:bg-muted/30'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <RadioGroupItem value={method.type} id={`verify-${method.type}`} />
+                            <Icon className="h-4 w-4 text-muted-foreground" />
+                            <div>
+                              <p className="text-sm font-medium">{method.label}</p>
+                              <p className="text-xs text-muted-foreground font-mono">{method.masked}</p>
+                            </div>
                           </div>
-                        </div>
-                      </div>
-                    ))}
+                        </label>
+                      );
+                    })}
                   </RadioGroup>
                 </div>
 
                 {verificationMethod && (
-                  <div className="space-y-2 pt-2">
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    className="space-y-2 pt-2"
+                  >
                     <Label htmlFor="verificationInput">
-                      Enter your full{' '}
                       {verificationMethod === 'email'
-                        ? 'Email Address'
-                        : verificationMethod === 'mobile_number'
-                        ? 'Mobile Number'
-                        : 'WhatsApp Number'}
+                        ? 'Confirm your full email address'
+                        : 'Confirm your full phone number'}
                     </Label>
                     <Input
                       id="verificationInput"
                       type={verificationMethod === 'email' ? 'email' : 'tel'}
                       placeholder={
                         verificationMethod === 'email'
-                          ? 'e.g. yourname@gmail.com'
-                          : 'e.g. 08012345678'
+                          ? 'Enter your full email address'
+                          : 'Enter your phone number (e.g. 07012345678)'
                       }
                       value={verificationInput}
                       onChange={(e) => setVerificationInput(e.target.value)}
+                      className="h-12 bg-muted/50 border-border/50 focus:border-primary/50 transition-colors"
                       required
-                      autoFocus
                     />
                     <p className="text-xs text-muted-foreground">
-                      Must match the contact details registered with your waste collection service.
+                      Enter the complete {verificationMethod === 'email' ? 'email address' : 'phone number'} you registered with.
                     </p>
-                  </div>
+                  </motion.div>
                 )}
+              </>
+            )}
 
-                <Button
-                  type="submit"
-                  className="w-full"
-                  disabled={loading || !verificationMethod || !verificationInput.trim()}
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Verifying...
-                    </>
-                  ) : (
-                    'Verify & Continue'
-                  )}
-                </Button>
+            <Button
+              type="submit"
+              className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all duration-200 hover:shadow-lg hover:shadow-slate-900/20"
+              disabled={loading || !verificationMethod || !verificationInput.trim()}
+            >
+              {loading ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                'Verify & Continue'
+              )}
+            </Button>
 
-                <Button
+            <button
+              type="button"
+              onClick={resetFlow}
+              className="w-full text-sm text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Cancel
+            </button>
+          </form>
+        );
+
+      case 'create_password':
+        return (
+          <form onSubmit={handleCreatePassword} className="space-y-4">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="p-3 rounded-lg mb-2 bg-primary/10 border border-primary/20"
+            >
+              <div className="flex items-center gap-2 text-primary">
+                <CheckCircle className="h-4 w-4" />
+                <span className="text-sm font-medium">Identity Verified</span>
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                Now create a password to secure your account. You'll use this password for future logins.
+              </p>
+            </motion.div>
+
+            <div className="space-y-2">
+              <Label htmlFor="create-password">New Password</Label>
+              <div className="relative">
+                <Input
+                  id="create-password"
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="At least 6 characters"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="h-12 pr-10 bg-muted/50 border-border/50 focus:border-primary/50 transition-colors"
+                  required
+                />
+                <button
                   type="button"
-                  variant="ghost"
-                  className="w-full text-xs text-muted-foreground"
-                  onClick={() => {
-                    setStep('enter_id');
-                    setVerificationMethod(null);
-                    setVerificationInput('');
-                    setCustomerData(null);
-                  }}
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                 >
-                  Back to Customer ID
-                </Button>
-              </motion.form>
-            )}
+                  {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                </button>
+              </div>
+            </div>
 
-            {/* Step 4: Create Password (After Identity Verified) */}
-            {step === 'create_password' && (
-              <motion.form 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                onSubmit={handleCreatePassword} 
-                className="space-y-4"
-              >
-                <div className="p-3 bg-green-500/10 border border-green-500/20 rounded-lg text-sm flex items-center gap-2 text-green-700 dark:text-green-400">
-                  <CheckCircle className="h-4 w-4 shrink-0" />
-                  <span>Identity verified for {customerData?.full_name}!</span>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="newPassword">Create Password</Label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      id="newPassword"
-                      type={showPassword ? 'text' : 'password'}
-                      placeholder="Minimum 6 characters"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="pl-10 pr-10"
-                      required
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="confirmPassword">Confirm Password</Label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      id="confirmPassword"
-                      type={showConfirmPassword ? 'text' : 'password'}
-                      placeholder="Re-enter your password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="pl-10 pr-10"
-                      required
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                      className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
-                    >
-                      {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Setting Password...
-                    </>
-                  ) : (
-                    'Set Password & Access Dashboard'
-                  )}
-                </Button>
-              </motion.form>
-            )}
-
-            {/* Step 5: Forgot Password */}
-            {step === 'forgot_password' && (
-              <motion.form 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                onSubmit={handleForgotPassword} 
-                className="space-y-4"
-              >
-                <div className="space-y-2">
-                  <p className="text-sm text-muted-foreground">
-                    We will send a password reset code to your registered email address for{' '}
-                    <strong className="text-foreground">{customerData?.full_name}</strong>.
-                  </p>
-                  {customerData?.email && (
-                    <p className="text-xs font-mono bg-muted/50 p-2 rounded">
-                      Registered Email: {maskEmail(customerData.email)}
-                    </p>
-                  )}
-                </div>
-
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Sending Code...
-                    </>
-                  ) : (
-                    'Send Reset Code'
-                  )}
-                </Button>
-
-                <Button
+            <div className="space-y-2">
+              <Label htmlFor="create-confirmPassword">Confirm Password</Label>
+              <div className="relative">
+                <Input
+                  id="create-confirmPassword"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  placeholder="Repeat your password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="h-12 pr-10 bg-muted/50 border-border/50 focus:border-primary/50 transition-colors"
+                  required
+                />
+                <button
                   type="button"
-                  variant="ghost"
-                  className="w-full text-xs text-muted-foreground"
-                  onClick={() => setStep('enter_password')}
+                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                 >
-                  Back to Password
-                </Button>
-              </motion.form>
-            )}
+                  {showConfirmPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                </button>
+              </div>
+            </div>
 
-            {/* Step 6: Enter Reset Code */}
-            {step === 'reset_code' && (
-              <motion.form 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                onSubmit={handleVerifyResetCode} 
-                className="space-y-4"
-              >
-                <div className="p-3 bg-muted/50 rounded-lg text-sm space-y-1">
-                  <p className="text-xs text-muted-foreground">
-                    Enter the 6-digit code sent to{' '}
-                    <strong className="text-foreground">{resetMaskedEmail || 'your email'}</strong>
-                  </p>
-                </div>
+            <Button
+              type="submit"
+              className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all duration-200 hover:shadow-lg hover:shadow-slate-900/20"
+              disabled={loading}
+            >
+              {loading ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                'Create Account & Sign In'
+              )}
+            </Button>
 
-                <div className="space-y-2">
-                  <Label htmlFor="resetCode">Verification Code</Label>
-                  <Input
-                    id="resetCode"
-                    type="text"
-                    placeholder="Enter 6-digit code"
-                    value={resetCode}
-                    onChange={(e) => setResetCode(e.target.value)}
-                    className="text-center font-mono text-lg tracking-widest"
-                    maxLength={8}
-                    required
-                    autoFocus
-                  />
-                </div>
+            <button
+              type="button"
+              onClick={resetFlow}
+              className="w-full text-sm text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Cancel
+            </button>
+          </form>
+        );
 
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Verifying Code...
-                    </>
-                  ) : (
-                    'Verify Code'
-                  )}
-                </Button>
+      case 'forgot_password':
+        return (
+          <form onSubmit={handleRequestPasswordReset} className="space-y-4">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="p-3 rounded-lg mb-2 bg-primary/10 border border-primary/20"
+            >
+              <div className="flex items-center gap-2 text-primary">
+                <Shield className="h-4 w-4" />
+                <span className="text-sm font-medium">Password Reset</span>
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                Select where you'd like us to verify your identity.
+              </p>
+            </motion.div>
 
-                <div className="flex justify-between items-center text-xs">
-                  <button
-                    type="button"
-                    onClick={() => handleForgotPassword({ preventDefault: () => {} } as any)}
-                    className="text-primary hover:underline"
-                    disabled={loading}
+            {availableMethods.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-2">
+                <p className="text-sm font-medium text-slate-700">
+                  No registered contact info found on file.
+                </p>
+                <p className="text-xs text-slate-500">
+                  Please call support to request a manual password reset:
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <a
+                    href={`tel:${SUPPORT_PHONE_1}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 shadow-sm text-slate-800 hover:bg-slate-50 transition-colors"
                   >
-                    Resend Code
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStep('enter_password')}
-                    className="text-muted-foreground hover:underline"
+                    <Phone className="h-3.5 w-3.5 text-primary" />
+                    {SUPPORT_PHONE_1}
+                  </a>
+                  <a
+                    href={`tel:${SUPPORT_PHONE_2}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 shadow-sm text-slate-800 hover:bg-slate-50 transition-colors"
                   >
-                    Cancel
-                  </button>
+                    <Phone className="h-3.5 w-3.5 text-primary" />
+                    {SUPPORT_PHONE_2}
+                  </a>
                 </div>
-              </motion.form>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <Label className="text-sm font-medium">Verify via:</Label>
+                  <RadioGroup
+                    value={verificationMethod || ''}
+                    onValueChange={(val) => {
+                      setVerificationMethod(val as any);
+                      setVerificationInput('');
+                    }}
+                    className="space-y-2"
+                  >
+                    {availableMethods.map((method) => {
+                      const Icon = method.icon;
+                      return (
+                        <label
+                          key={method.type}
+                          htmlFor={`reset-${method.type}`}
+                          className={`flex items-center justify-between p-3 rounded-lg border cursor-pointer transition-all ${
+                            verificationMethod === method.type
+                              ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
+                              : 'border-border/50 hover:border-border hover:bg-muted/30'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <RadioGroupItem value={method.type} id={`reset-${method.type}`} />
+                            <Icon className="h-4 w-4 text-muted-foreground" />
+                            <div>
+                              <p className="text-sm font-medium">{method.label}</p>
+                              <p className="text-xs text-muted-foreground font-mono">{method.masked}</p>
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </RadioGroup>
+                </div>
+
+                {verificationMethod && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    className="space-y-2 pt-2"
+                  >
+                    <Label htmlFor="resetVerificationInput">
+                      {verificationMethod === 'email'
+                        ? 'Confirm your full email address'
+                        : 'Confirm your full phone number'}
+                    </Label>
+                    <Input
+                      id="resetVerificationInput"
+                      type={verificationMethod === 'email' ? 'email' : 'tel'}
+                      placeholder={
+                        verificationMethod === 'email'
+                          ? 'Enter your full email address'
+                          : 'Enter your phone number (e.g. 07012345678)'
+                      }
+                      value={verificationInput}
+                      onChange={(e) => setVerificationInput(e.target.value)}
+                      className="h-12 bg-muted/50 border-border/50 focus:border-primary/50 transition-colors"
+                      required
+                    />
+                  </motion.div>
+                )}
+              </>
             )}
 
-            {/* Step 7: Reset Password */}
-            {step === 'reset_password' && (
-              <motion.form 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                onSubmit={handleResetPassword} 
-                className="space-y-4"
-              >
-                <div className="space-y-2">
-                  <Label htmlFor="resetNewPassword">New Password</Label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      id="resetNewPassword"
-                      type={showPassword ? 'text' : 'password'}
-                      placeholder="Minimum 6 characters"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="pl-10 pr-10"
-                      required
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
+            <Button
+              type="submit"
+              className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all duration-200 hover:shadow-lg hover:shadow-slate-900/20"
+              disabled={loading || !verificationMethod || !verificationInput.trim()}
+            >
+              {loading ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                'Send Reset Code'
+              )}
+            </Button>
 
-                <div className="space-y-2">
-                  <Label htmlFor="resetConfirmPassword">Confirm New Password</Label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      id="resetConfirmPassword"
-                      type={showConfirmPassword ? 'text' : 'password'}
-                      placeholder="Re-enter your new password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="pl-10 pr-10"
-                      required
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                      className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
-                    >
-                      {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
+            <button
+              type="button"
+              onClick={() => setStep('enter_password')}
+              className="w-full text-sm text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Back to Sign In
+            </button>
+          </form>
+        );
 
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Resetting Password...
-                    </>
-                  ) : (
-                    'Reset Password'
-                  )}
-                </Button>
-              </motion.form>
-            )}
-          </CardContent>
-        </Card>
+      case 'reset_code':
+        return (
+          <form onSubmit={(e) => { e.preventDefault(); if (/^\d{6}$/.test(resetCode.trim())) { setStep('reset_password'); } else { toast.error('Enter the 6-digit code sent to your email.'); } }} className="space-y-4">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="p-3 rounded-lg mb-2 bg-primary/10 border border-primary/20"
+            >
+              <div className="flex items-center gap-2 text-primary">
+                <Mail className="h-4 w-4" />
+                <span className="text-sm font-medium">Check Your Email</span>
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                We sent a 6-digit code to your email. Enter it below to proceed.
+              </p>
+            </motion.div>
 
-        {/* Help & Contact Support footer */}
-        <div className="mt-6 text-center text-xs text-muted-foreground space-y-2">
-          <p>
-            Need help finding your Customer ID?{' '}
-            <a href="mailto:bills@sgvnigeria.online" className="text-primary hover:underline">
-              Contact Support
-            </a>
-          </p>
-          <p>
-            Call or WhatsApp:{' '}
-            <span className="font-medium text-foreground">08111828212</span> |{' '}
-            <span className="font-medium text-foreground">08142683918</span>
-          </p>
+            <div className="space-y-2">
+              <Label htmlFor="reset-code">6-Digit Reset Code</Label>
+              <Input
+                id="reset-code"
+                type="text"
+                placeholder="123456"
+                value={resetCode}
+                onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                className="h-12 bg-muted/50 border-border/50 text-center text-2xl font-mono tracking-widest"
+                maxLength={6}
+                required
+              />
+            </div>
+
+            <Button
+              type="submit"
+              className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all duration-200 hover:shadow-lg hover:shadow-slate-900/20"
+              disabled={resetCode.trim().length !== 6}
+            >
+              Continue
+            </Button>
+
+            <button
+              type="button"
+              onClick={() => setStep('forgot_password')}
+              className="w-full text-sm text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Resend Code
+            </button>
+          </form>
+        );
+
+      case 'reset_password':
+        return (
+          <form onSubmit={handleResetPassword} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="new-password">New Password</Label>
+              <div className="relative">
+                <Input
+                  id="new-password"
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="At least 6 characters"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="h-12 pr-10 bg-muted/50 border-border/50 focus:border-primary/50 transition-colors"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="new-confirmPassword">Confirm New Password</Label>
+              <div className="relative">
+                <Input
+                  id="new-confirmPassword"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  placeholder="Repeat your new password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="h-12 pr-10 bg-muted/50 border-border/50 focus:border-primary/50 transition-colors"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  {showConfirmPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                </button>
+              </div>
+            </div>
+
+            <Button
+              type="submit"
+              className="w-full h-11 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium transition-all duration-200 hover:shadow-lg hover:shadow-slate-900/20"
+              disabled={loading}
+            >
+              {loading ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                'Set Password & Sign In'
+              )}
+            </Button>
+
+            <button
+              type="button"
+              onClick={resetFlow}
+              className="w-full text-sm text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Cancel
+            </button>
+          </form>
+        );
+    }
+  };
+
+  const getStepTitle = () => {
+    switch (step) {
+      case 'enter_id':
+        return 'Login';
+      case 'enter_password':
+        return 'Welcome Back';
+      case 'verify_identity':
+        return 'Verify Your Identity';
+      case 'create_password':
+        return 'Create Password';
+      case 'forgot_password':
+        return 'Reset Password';
+      case 'reset_code':
+        return 'Enter Reset Code';
+      case 'reset_password':
+        return 'Set New Password';
+    }
+  };
+
+  const getStepDescription = () => {
+    switch (step) {
+      case 'enter_id':
+        return 'Enter your customer ID to continue';
+      case 'enter_password':
+        return 'Enter your password to access your account';
+      case 'verify_identity':
+        return 'Complete your contact information to prove account ownership';
+      case 'create_password':
+        return 'Secure your account with a password';
+      case 'forgot_password':
+        return 'Verify your identity to reset your password';
+      case 'reset_code':
+        return 'Enter the code we emailed you';
+      case 'reset_password':
+        return 'Create a new secure password';
+    }
+  };
+
+  return (
+    <>
+      <Seo
+        title="Customer Login & Bill Payment | Strathmore Global Ventures"
+        description="Log in with your customer ID to verify your identity, create your password, and securely pay LAWMA waste disposal bills online in Lagos."
+        path="/customer-auth"
+      />
+      <div className="min-h-screen bg-gradient-to-b from-white via-slate-50 to-white flex items-center justify-center p-4 overflow-hidden auth-input-white">
+        {/* Subtle geometric background */}
+        <div className="fixed inset-0 pointer-events-none overflow-hidden">
+          <div className="absolute -top-24 -right-24 w-96 h-96 bg-primary/[0.04] rounded-full blur-3xl" />
+          <div className="absolute -bottom-32 -left-32 w-[28rem] h-[28rem] bg-secondary/[0.04] rounded-full blur-3xl" />
         </div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 24 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full max-w-[420px] relative z-10"
+        >
+          <motion.div
+            initial={{ opacity: 0, x: -16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ delay: 0.15, duration: 0.35 }}
+          >
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2 text-slate-400 hover:text-slate-700 mb-8 transition-colors text-sm font-medium group"
+            >
+              <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-0.5" />
+              Back to Home
+            </Link>
+          </motion.div>
+
+          <Card className="bg-white border-slate-200/80 shadow-xl shadow-slate-200/40 rounded-2xl">
+            <CardHeader className="text-center pb-2 pt-8">
+              <motion.div
+                initial={{ scale: 0.85, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ delay: 0.2, duration: 0.4, type: 'spring', stiffness: 260, damping: 20 }}
+                className="mx-auto w-14 h-14 bg-slate-900 rounded-xl flex items-center justify-center mb-5 shadow-lg shadow-slate-900/20"
+              >
+                {step === 'verify_identity' || step === 'forgot_password' ? (
+                  <Shield className="h-7 w-7 text-white" />
+                ) : (
+                  <User className="h-7 w-7 text-white" />
+                )}
+              </motion.div>
+              <CardTitle className="text-xl font-semibold font-display text-slate-900 tracking-tight">
+                {getStepTitle()}
+              </CardTitle>
+              <CardDescription className="text-slate-500 text-sm mt-1">
+                {getStepDescription()}
+              </CardDescription>
+            </CardHeader>
+
+            <CardContent className="px-6 pb-8">
+              {renderStep()}
+            </CardContent>
+          </Card>
+
+          <p className="text-center text-xs text-slate-400 mt-6">
+            Secured by Strathmore Global Ventures
+          </p>
+        </motion.div>
       </div>
-    </div>
+    </>
   );
 };
 
