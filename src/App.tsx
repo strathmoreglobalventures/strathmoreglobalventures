@@ -40,7 +40,6 @@ const AdminNotifications = lazy(() => import("./pages/admin/AdminNotifications")
 const AdminSecurity = lazy(() => import("./pages/admin/AdminSecurity"));
 const AdminBackup = lazy(() => import("./pages/admin/AdminBackup"));
 
-
 const CustomerBills = lazy(() => import("./pages/CustomerBills"));
 const DevModeLogin = lazy(() => import("./pages/DevModeLogin"));
 const ResetPassword = lazy(() => import("./pages/ResetPassword"));
@@ -68,8 +67,6 @@ const prefetchRoutes = () => {
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      // Short stale window + focus/reconnect refetching so any tab that comes
-      // back into view shows fresh data immediately.
       staleTime: 1000 * 15,
       gcTime: 1000 * 60 * 15,
       refetchOnWindowFocus: true,
@@ -79,7 +76,6 @@ const queryClient = new QueryClient({
   },
 });
 
-
 const RoutePrefetcher = memo(() => {
   const location = useLocation();
   useEffect(() => {
@@ -88,7 +84,6 @@ const RoutePrefetcher = memo(() => {
     } else if (location.pathname === '/customer-auth') {
       afterLoadIdle(() => {
         import("./pages/CustomerDashboard");
-        import("./pages/AdminDashboard");
       }, 600);
     }
   }, [location.pathname]);
@@ -105,7 +100,7 @@ const AppRoutes = () => (
         <Route path="/" element={<Index />} />
         <Route path="/customer-auth" element={<CustomerAuth />} />
         <Route path="/developergate" element={<DeveloperGate />} />
-        <Route path="/admin-auth" element={<Navigate to="/customer-auth" replace />} />
+        <Route path="/admin-auth" element={<Navigate to="/admin" replace />} />
         <Route
           path="/customer-dashboard"
           element={
@@ -170,11 +165,6 @@ const AppRoutes = () => (
   </>
 );
 
-// Passthrough wrapper that renders children immediately and upgrades to the
-// real Radix TooltipProvider only once the page has fully loaded AND the main
-// thread is idle. This keeps the ~140KB radix chunk completely off the
-// critical path (it used to download ~100ms after FCP and hurt Speed Index),
-// while keeping tooltip behavior intact everywhere.
 const useAfterLoadIdle = (delay = 0) => {
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -198,47 +188,16 @@ const LazyTooltipProvider = ({ children }: { children: React.ReactNode }) => {
   if (!ready) return <>{children}</>;
   return (
     <Suspense fallback={<>{children}</>}>
-      <TooltipProvider delayDuration={200}>{children}</TooltipProvider>
+      <TooltipProvider delayDuration={300}>{children}</TooltipProvider>
     </Suspense>
   );
 };
 
-// Defer-mounted toasters: only render after full load + idle so the paint
-// frames never pay for Toaster + Sonner JS or DOM.
-const DeferredToasters = memo(() => {
-  const show = useAfterLoadIdle(400);
-  if (!show) return null;
-  return (
-    <Suspense fallback={null}>
-      <LazyToasters />
-    </Suspense>
-  );
-});
-DeferredToasters.displayName = 'DeferredToasters';
-
-const InstallPrompt = lazy(() => import("@/components/InstallPrompt"));
-const DeferredInstallPrompt = memo(() => {
-  const [show, setShow] = useState(false);
-  useEffect(() => {
-    const t = setTimeout(() => setShow(true), 1500);
-    return () => clearTimeout(t);
-  }, []);
-  if (!show) return null;
-  return (
-    <Suspense fallback={null}>
-      <InstallPrompt />
-    </Suspense>
-  );
-});
-DeferredInstallPrompt.displayName = 'DeferredInstallPrompt';
-
-
 const App = () => (
   <QueryClientProvider client={queryClient}>
-    <DeferredToasters />
-    <DeferredInstallPrompt />
     <LazyTooltipProvider>
-      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <LazyToasters />
+      <BrowserRouter>
         <AuthProvider>
           <SuperAdminProvider>
             <AppRoutes />
@@ -248,6 +207,5 @@ const App = () => (
     </LazyTooltipProvider>
   </QueryClientProvider>
 );
-
 
 export default App;
