@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
 
 // Lazy supabase client — keeps the ~190KB supabase vendor chunk OUT of the
@@ -70,7 +70,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (roles.has('super_admin')) return 'super_admin';
       if (roles.has('admin')) return 'admin';
       return 'customer';
-    } catch (error) {
+    } catch {
       return null;
     }
   };
@@ -138,8 +138,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await resolveRole(session);
     };
 
-    // On the homepage, defer auth (and the entire supabase chunk) until idle
-    // so the page renders instantly without waiting for any backend code.
+    // On the homepage, defer auth until idle so the page renders instantly
     const isHomepage = window.location.pathname === '/' || window.location.pathname === '';
 
     if (isHomepage) {
@@ -157,32 +156,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void initializeAuth();
     }
 
-    // Cross-tab sync: when the supabase session token is removed in any tab
-    // (sign-out, expiry cleanup), mirror it here so dashboards in other tabs
-    // also flip to signed-out and don't keep showing protected content.
-    const SUPABASE_TOKEN_KEY = 'sb-nllkahqtlghehndclpjw-auth-token';
+    // Cross-tab sync: when the session token is removed in another tab
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === SUPABASE_TOKEN_KEY && e.newValue === null) {
-        if (isMounted) applySignedOutState();
-      }
-      if (e.key === ROLE_CACHE_KEY && e.newValue === null) {
-        if (isMounted) {
-          setUserRole(null);
-        }
+      if (e.key && e.key.includes('-auth-token') && !e.newValue) {
+        applySignedOutState();
       }
     };
     window.addEventListener('storage', handleStorage);
 
     return () => {
       isMounted = false;
-      activeRoleRequest += 1;
       unsubscribe?.();
       cancelIdle?.();
       window.removeEventListener('storage', handleStorage);
     };
   }, []);
 
-  const signUp = async (email: string, password: string, fullName: string, phoneNumber: string, alternativePhoneNumber?: string) => {
+  const signUp = useCallback(async (
+    email: string,
+    password: string,
+    fullName: string,
+    phoneNumber: string,
+    alternativePhoneNumber?: string
+  ) => {
     const redirectUrl = `${window.location.origin}/`;
     const supabase = await getSupabase();
     const { error } = await supabase.auth.signUp({
@@ -199,9 +195,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     return { error: error as Error | null };
-  };
+  }, []);
 
-  const signIn = async (email: string, password: string) => {
+  const signIn = useCallback(async (email: string, password: string) => {
     const supabase = await getSupabase();
     const { error } = await supabase.auth.signInWithPassword({
       email,
@@ -209,9 +205,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     return { error: error as Error | null };
-  };
+  }, []);
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     try {
       setUser(null);
       setSession(null);
@@ -224,13 +220,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     writeCachedRole(null);
     try {
-      localStorage.removeItem(`sb-nllkahqtlghehndclpjw-auth-token`);
+      localStorage.removeItem('sgv_last_role');
       localStorage.removeItem('sgv_last_activity_at');
     } catch { /* noop */ }
-  };
+  }, []);
+
+  const value = useMemo(() => ({
+    user,
+    session,
+    userRole,
+    loading,
+    signUp,
+    signIn,
+    signOut,
+  }), [user, session, userRole, loading, signUp, signIn, signOut]);
 
   return (
-    <AuthContext.Provider value={{ user, session, userRole, loading, signUp, signIn, signOut }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );
