@@ -1218,7 +1218,7 @@ const AdminDashboard = () => {
               customerId={customer?.unique_id}
               customerAddress={address || undefined}
               creditBalance={customer ? Number((customer as any).credit_balance || 0) : 0}
-              {...(() => {
+                            {...(() => {
                 // Chronological ledger replay using the customer's complete bill/payment history
                 type LedgerEvent = { date: Date; type: 'bill' | 'payment'; amount: number; paymentId?: string };
                 const events: LedgerEvent[] = [];
@@ -1232,28 +1232,46 @@ const AdminDashboard = () => {
                   events.push({ date: new Date(p.paid_at!), type: 'payment', amount: p.amount, paymentId: p.id });
                 }
                 events.sort((a, b) => a.date.getTime() - b.date.getTime());
-                let balance = 0;
-                const snapshots = new Map<string, { before: number; after: number }>();
+
+                let runningDebt = 0;
+                let runningCredit = 0;
+                const snapshots = new Map<string, { before: number; after: number; credit: number }>();
+
                 for (const event of events) {
                   if (event.type === 'bill') {
-                    balance += event.amount;
+                    if (runningCredit >= event.amount) {
+                      runningCredit -= event.amount;
+                    } else {
+                      const remainingBill = event.amount - runningCredit;
+                      runningCredit = 0;
+                      runningDebt += remainingBill;
+                    }
                   } else {
-                    const before = Math.max(0, balance);
-                    balance -= event.amount;
-                    const after = Math.max(0, balance);
-                    snapshots.set(event.paymentId!, { before, after });
+                    const beforeDebt = runningDebt;
+                    if (event.amount >= runningDebt) {
+                      const overflow = event.amount - runningDebt;
+                      runningDebt = 0;
+                      runningCredit += overflow;
+                    } else {
+                      runningDebt -= event.amount;
+                    }
+                    snapshots.set(event.paymentId!, { before: beforeDebt, after: runningDebt, credit: runningCredit });
                   }
                 }
+
                 const snapshot = snapshots.get(selectedReceipt.id);
                 const prev = custPayments
                   .filter((p: any) => selectedReceipt.paid_at && new Date(p.paid_at!) < new Date(selectedReceipt.paid_at!) && p.id !== selectedReceipt.id)
                   .sort((a: any, b: any) => new Date(b.paid_at!).getTime() - new Date(a.paid_at!).getTime());
+
                 return {
                   balanceBefore: snapshot?.before ?? 0,
                   balanceAfter: snapshot?.after ?? 0,
+                  creditBalance: snapshot?.credit ?? Number((customer as any)?.credit_balance || 0),
                   lastPaymentDate: prev[0]?.paid_at || null,
                 };
               })()}
+
             />
           );
         })()}
