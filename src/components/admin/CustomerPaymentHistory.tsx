@@ -66,35 +66,62 @@ export default function CustomerPaymentHistory({
   useEffect(() => {
     if (open) load();
   }, [open, load]);
+Chronologicalge, setPage, totalPages, pageItems, hasNext, hasPrev, startIndex, endIndex, totalItems } = usePagination(payments);
 
-  const { page, setPage, totalPages, pageItems, hasNext, hasPrev, startIndex, endIndex, totalItems } = usePagination(payments);
+              
+                // Chronological ledger replay using the customer's complete bill/payment history
+                type LedgerEvent = { date: Date; type: 'bill' | 'payment'; amount: number; paymentId?: string };
+                const events: LedgerEvent[] = [];
+                for (const bill of receiptLedger.bills) {
+                  if (bill.billing_month) {
+                    events.push({ date: new Date(bill.billing_month), type: 'bill', amount: Number(bill.amount) });
+                  }
+                }
+                const custPayments = receiptLedger.payments.filter((p: any) => p.status === 'paid' && p.paid_at);
+                for (const p of custPayments) {
+                  events.push({ date: new Date(p.paid_at!), type: 'payment', amount: p.amount, paymentId: p.id });
+                }
+                events.sort((a, b) => a.date.getTime() - b.date.getTime());
 
-  // Chronological ledger replay so balances match the customer's own dashboard
-  const ledgerFor = (payment: PaymentRow) => {
-    type Ev = { date: Date; type: 'bill' | 'payment'; amount: number; paymentId?: string };
-    const events: Ev[] = [];
-    for (const bill of bills) {
-      if (bill.billing_month) events.push({ date: new Date(bill.billing_month), type: 'bill', amount: Number(bill.amount) });
-    }
-    const paid = payments.filter((p) => p.status === 'paid' && p.paid_at);
-    for (const p of paid) events.push({ date: new Date(p.paid_at!), type: 'payment', amount: Number(p.amount), paymentId: p.id });
-    events.sort((a, b) => a.date.getTime() - b.date.getTime());
-    let balance = 0;
-    const snapshots = new Map<string, { before: number; after: number }>();
-    for (const ev of events) {
-      if (ev.type === 'bill') balance += ev.amount;
-      else {
-        const before = Math.max(0, balance);
-        balance -= ev.amount;
-        snapshots.set(ev.paymentId!, { before, after: Math.max(0, balance) });
-      }
-    }
-    const snap = snapshots.get(payment.id);
-    const prev = paid
-      .filter((p) => payment.paid_at && new Date(p.paid_at!) < new Date(payment.paid_at!) && p.id !== payment.id)
-      .sort((a, b) => new Date(b.paid_at!).getTime() - new Date(a.paid_at!).getTime());
-    return { balanceBefore: snap?.before ?? 0, balanceAfter: snap?.after ?? 0, lastPaymentDate: prev[0]?.paid_at || null };
-  };
+                let runningDebt = 0;
+                let runningCredit = 0;
+                const snapshots = new Map<string, { before: number; after: number; credit: number }>();
+
+                for (const event of events) {
+                  if (event.type === 'bill') {
+                    if (runningCredit >= event.amount) {
+                      runningCredit -= event.amount;
+                    } else {
+                      const remainingBill = event.amount - runningCredit;
+                      runningCredit = 0;
+                      runningDebt += remainingBill;
+                    }
+                  } else {
+                    const beforeDebt = runningDebt;
+                    if (event.amount >= runningDebt) {
+                      const overflow = event.amount - runningDebt;
+                      runningDebt = 0;
+                      runningCredit += overflow;
+                    } else {
+                      runningDebt -= event.amount;
+                    }
+                    snapshots.set(event.paymentId!, { before: beforeDebt, after: runningDebt, credit: runningCredit });
+                  }
+                }
+
+                const snapshot = snapshots.get(selectedReceipt.id);
+                const prev = custPayments
+                  .filter((p: any) => selectedReceipt.paid_at && new Date(p.paid_at!) < new Date(selectedReceipt.paid_at!) && p.id !== selectedReceipt.id)
+                  .sort((a: any, b: any) => new Date(b.paid_at!).getTime() - new Date(a.paid_at!).getTime());
+
+                return {
+                  balanceBefore: snapshot?.before ?? 0,
+                  balanceAfter: snapshot?.after ?? 0,
+                  creditBalance: snapshot?.credit ?? Number((customer as any)?.credit_balance || 0),
+                  lastPaymentDate: prev[0]?.paid_at || null,
+                };
+            
+
 
   const totalPaid = payments.filter((p) => p.status === 'paid').reduce((s, p) => s + Number(p.amount), 0);
 
