@@ -604,8 +604,7 @@ async function applyPaymentToBills(
         outstanding: Number(b.amount) - Number(b.paid_amount),
       }))
       .filter((m) => m.outstanding > 0);
-
-    // If overpayment remains, credit to credit_balance
+        // If overpayment remains, credit to credit_balance
     if (remainingAmount > 0) {
       creditAdded = remainingAmount;
       const { data: customer } = await supabase
@@ -634,7 +633,17 @@ async function applyPaymentToBills(
 
       appliedDetails.push(`₦${remainingAmount.toLocaleString()} → Credit Balance`);
       console.log(`Overpayment ₦${remainingAmount} credited to credit balance (${currentCredit} → ${newCredit})`);
+
+      // NEW: Persist the credit allocation on the payment record
+      covered.push({
+        month: "credit",
+        label: "Credit Balance (Advance for Future Bills)",
+        amount: remainingAmount,
+        status: "credit",
+      });
     }
+
+
 
     // Persist allocation breakdown on the payment record (used by receipts + verification)
     if (paymentRequestId) {
