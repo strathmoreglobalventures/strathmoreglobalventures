@@ -22,8 +22,7 @@ const PROCESSING_FEE = 200;
 const VERIFY_BASE_URL = 'https://sgvnigeria.com/verify-receipt';
 const LGA_SUFFIX = 'Ifako-Ijaiye L. G. A, Lagos state, Nigeria.';
 
-// Normalises any legacy address tail (e.g. "..., Ogba, Lagos, Nigeria") so that
-// every address ends with the estate name followed by the official LGA suffix.
+// Normalises any legacy address tail so that every address ends with the official LGA suffix.
 const withLga = (address?: string) => {
   if (!address) return '';
   let clean = address.trim().replace(/[.,\s]+$/, '');
@@ -77,13 +76,11 @@ interface PaymentReceiptProps {
 
 const toBase64 = (url: string): Promise<string> => {
   return new Promise((resolve) => {
-    // If already a data URI, return as-is
     if (url.startsWith('data:')) {
       resolve(url);
       return;
     }
     const img = new Image();
-    // Only set crossOrigin for external URLs, not local assets
     if (url.startsWith('http') && !url.startsWith(window.location.origin)) {
       img.crossOrigin = 'anonymous';
     }
@@ -124,7 +121,23 @@ const PaymentReceipt = ({
   const totalPaid = payment.amount + PROCESSING_FEE;
   const creditedAmount = payment.amount;
   const fullAddress = withLga(customerAddress);
-  const coveredMonths: ReceiptCoveredMonth[] = Array.isArray(payment.allocation_months) ? payment.allocation_months : [];
+
+  // Raw allocations from DB
+  const rawCovered: ReceiptCoveredMonth[] = Array.isArray(payment.allocation_months) ? payment.allocation_months : [];
+  const totalAllocated = rawCovered.reduce((sum, m) => sum + Number(m.amount || 0), 0);
+  const unallocatedDifference = creditedAmount > totalAllocated ? creditedAmount - totalAllocated : 0;
+
+  // Guarantee 100% of the credited amount is accounted for
+  const coveredMonths: ReceiptCoveredMonth[] = [...rawCovered];
+  if (unallocatedDifference > 0 && !coveredMonths.some((m) => m.month === 'credit')) {
+    coveredMonths.push({
+      month: 'credit',
+      label: 'Credit Balance (Advance for Future Bills)',
+      amount: unallocatedDifference,
+      status: 'credit',
+    });
+  }
+
   const outstandingMonths: ReceiptOutstandingMonth[] = Array.isArray(payment.remaining_months) ? payment.remaining_months : [];
 
   const refDate = payment.paid_at ?? payment.created_at;
@@ -257,19 +270,19 @@ ${lagosB64 ? `<img src="${lagosB64}" alt="Lagos"/>` : ''}
 ${balanceBefore != null || balanceAfter != null ? `
 <div class="balance-section">
 <div style="font-size:11px;font-weight:600;color:#374151;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px">Account Balance</div>
-${balanceBefore != null ? `<div class="balance-row"><span style="color:#6b7280">Balance Before Payment</span><span style="font-weight:600;color:#dc2626">₦${balanceBefore.toLocaleString()}</span></div>` : ''}
+${balanceBefore != null ? `<div class="balance-row"><span style="color:#6b7280">Balance Before Payment</span><span style="font-weight:600;color:${balanceBefore > 0 ? '#dc2626' : '#6b7280'}">₦${balanceBefore.toLocaleString()}</span></div>` : ''}
 ${balanceAfter != null ? `<div class="balance-row"><span style="color:#6b7280">Balance After Payment</span><span style="font-weight:600;color:#16a34a">₦${Math.max(0, balanceAfter).toLocaleString()}</span></div>` : ''}
 ${balanceAfter != null ? `<div class="balance-row" style="margin-top:4px;padding-top:4px;border-top:1px solid #e2e8f0"><span style="color:${balanceAfter > 0 ? '#dc2626' : '#16a34a'};font-weight:600">Remaining Balance to Pay</span><span style="font-weight:700;color:${balanceAfter > 0 ? '#dc2626' : '#16a34a'}">₦${Math.max(0, balanceAfter).toLocaleString()}</span></div>` : ''}
 ${lastPaymentDate ? `<div class="balance-row"><span style="color:#6b7280">Previous Payment Date</span><span style="font-weight:500">${format(new Date(lastPaymentDate), 'MMM d, yyyy')}</span></div>` : ''}
 <div class="balance-row" style="margin-top:4px;padding-top:4px;border-top:1px solid #e2e8f0"><span style="color:#6b7280">Credit Balance</span><span style="font-weight:700;color:${creditBalance != null && creditBalance > 0 ? '#16a34a' : '#6b7280'}">₦${(creditBalance ?? 0).toLocaleString()}</span></div>
 </div>` : ''}
 ${coveredMonths.length ? `<div class="balance-section" style="border-color:#bbf7d0;background:#f0fdf4">
-<div style="font-size:11px;font-weight:700;color:#166534;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px">Month(s) This Payment Covered</div>
-${coveredMonths.map((m) => `<div class="balance-row"><span style="color:#374151">${m.label}${m.status === 'partial' ? ' (part payment)' : ''}</span><span style="font-weight:700;color:#166534">₦${Number(m.amount).toLocaleString()}</span></div>`).join('')}
+<div style="font-size:11px;font-weight:700;color:#166534;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px">Payment Allocation & Month(s) Covered</div>
+${coveredMonths.map((m) => `<div class="balance-row"><span style="color:${m.status === 'credit' ? '#15803d' : '#374151'};font-weight:${m.status === 'credit' ? '600' : '400'}">${escapeHtml(m.label)}${m.status === 'partial' ? ' (part payment)' : ''}${m.status === 'credit' ? ' (advance credit)' : ''}</span><span style="font-weight:700;color:${m.status === 'credit' ? '#15803d' : '#166534'}">₦${Number(m.amount).toLocaleString()}</span></div>`).join('')}
 </div>` : ''}
 ${outstandingMonths.length ? `<div class="balance-section" style="border-color:#fde68a;background:#fffbeb">
 <div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px">Month(s) Still Outstanding</div>
-${outstandingMonths.map((m) => `<div class="balance-row"><span style="color:#374151">${m.label}</span><span style="font-weight:700;color:#b45309">₦${Number(m.outstanding).toLocaleString()}</span></div>`).join('')}
+${outstandingMonths.map((m) => `<div class="balance-row"><span style="color:#374151">${escapeHtml(m.label)}</span><span style="font-weight:700;color:#b45309">₦${Number(m.outstanding).toLocaleString()}</span></div>`).join('')}
 </div>` : ''}
 <div class="divider"></div>
 <div class="details">
@@ -482,7 +495,7 @@ ${sgvB64 ? `<img src="${sgvB64}" alt="SGV" style="height:20px;width:auto;border-
             </div>
             <div className="mt-2 flex justify-between items-center text-sm">
               <span className="text-muted-foreground">Amount Credited</span>
-              <span className="font-bold text-primary">₦{creditedAmount.toLocaleString()}</span>
+              <span className="font-bold text-primary">₦${creditedAmount.toLocaleString()}</span>
             </div>
           </div>
 
@@ -492,7 +505,9 @@ ${sgvB64 ? `<img src="${sgvB64}" alt="SGV" style="height:20px;width:auto;border-
               {balanceBefore != null && (
                 <div className="flex justify-between items-center text-sm">
                   <span className="text-muted-foreground">Before Payment</span>
-                  <span className="font-semibold text-destructive">₦{balanceBefore.toLocaleString()}</span>
+                  <span className={balanceBefore > 0 ? "font-semibold text-destructive" : "font-semibold text-muted-foreground"}>
+                    ₦{balanceBefore.toLocaleString()}
+                  </span>
                 </div>
               )}
               {balanceAfter != null && (
@@ -520,20 +535,24 @@ ${sgvB64 ? `<img src="${sgvB64}" alt="SGV" style="height:20px;width:auto;border-
               )}
               <div className="flex justify-between items-center text-sm pt-2 border-t border-border/30">
                 <span className="text-muted-foreground">Credit Balance</span>
-                <span className={creditBalance != null && creditBalance > 0 ? 'font-bold text-primary' : 'font-bold text-muted-foreground'}>₦{(creditBalance ?? 0).toLocaleString()}</span>
+                <span className={creditBalance != null && creditBalance > 0 ? 'font-bold text-primary' : 'font-bold text-muted-foreground'}>
+                  ₦{(creditBalance ?? 0).toLocaleString()}
+                </span>
               </div>
             </div>
           )}
 
           {coveredMonths.length > 0 && (
             <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 space-y-1.5">
-              <p className="text-xs font-bold uppercase tracking-wide text-primary">Month(s) This Payment Covered</p>
+              <p className="text-xs font-bold uppercase tracking-wide text-primary">Payment Allocation & Month(s) Covered</p>
               {coveredMonths.map((m) => (
                 <div key={m.month} className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">
-                    {m.label}{m.status === 'partial' ? ' (part payment)' : ''}
+                  <span className={m.status === 'credit' ? 'font-medium text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'}>
+                    {m.label}{m.status === 'partial' ? ' (part payment)' : ''}{m.status === 'credit' ? ' (advance credit)' : ''}
                   </span>
-                  <span className="font-semibold text-primary">₦{Number(m.amount).toLocaleString()}</span>
+                  <span className={m.status === 'credit' ? 'font-bold text-emerald-700 dark:text-emerald-400' : 'font-semibold text-primary'}>
+                    ₦{Number(m.amount).toLocaleString()}
+                  </span>
                 </div>
               ))}
             </div>
@@ -552,7 +571,6 @@ ${sgvB64 ? `<img src="${sgvB64}" alt="SGV" style="height:20px;width:auto;border-
           )}
 
           <Separator className="bg-primary/20" />
-
 
           <div className="space-y-2.5">
             {customerName && (
