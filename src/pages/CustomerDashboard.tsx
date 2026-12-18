@@ -1556,51 +1556,60 @@ const CustomerDashboard = () => {
             customerId={customerData.unique_id}
             customerAddress={fullAddress !== 'N/A' ? fullAddress : undefined}
             creditBalance={customerData.credit_balance ?? 0}
-            {...(() => {
-              // Chronological ledger replay for accurate balance snapshots
-              type LedgerEvent = { date: Date; type: 'bill' | 'payment'; amount: number; paymentId?: string };
-              const events: LedgerEvent[] = [];
-              
-              // Add bills as debits
-              for (const bill of customerBills) {
-                events.push({ date: new Date(bill.billing_month), type: 'bill', amount: Number(bill.amount) });
-              }
-              
-              // Add paid payments as credits
-              const paidPayments = paymentRequests
-                .filter(p => p.status === 'paid' && p.paid_at);
-              for (const p of paidPayments) {
-                events.push({ date: new Date(p.paid_at!), type: 'payment', amount: p.amount, paymentId: p.id });
-              }
-              
-              // Sort chronologically
-              events.sort((a, b) => a.date.getTime() - b.date.getTime());
-              
-              // Replay and snapshot balances at each payment
-              let balance = 0;
-              const snapshots = new Map<string, { before: number; after: number }>();
-              for (const event of events) {
-                if (event.type === 'bill') {
-                  balance += event.amount;
-                } else {
-                  const before = Math.max(0, balance);
-                  balance -= event.amount;
-                  const after = Math.max(0, balance);
-                  snapshots.set(event.paymentId!, { before, after });
+                          {...(() => {
+                // Chronological ledger replay using the customer's complete bill/payment history
+                type LedgerEvent = { date: Date; type: 'bill' | 'payment'; amount: number; paymentId?: string };
+                const events: LedgerEvent[] = [];
+                for (const bill of receiptLedger.bills) {
+                  if (bill.billing_month) {
+                    events.push({ date: new Date(bill.billing_month), type: 'bill', amount: Number(bill.amount) });
+                  }
                 }
-              }
-              
-              const snapshot = snapshots.get(selectedReceipt.id);
-              const prev = paidPayments
-                .filter(p => p.paid_at && selectedReceipt.paid_at && new Date(p.paid_at!) < new Date(selectedReceipt.paid_at!) && p.id !== selectedReceipt.id)
-                .sort((a, b) => new Date(b.paid_at!).getTime() - new Date(a.paid_at!).getTime());
-              
-              return {
-                balanceBefore: snapshot?.before ?? 0,
-                balanceAfter: snapshot?.after ?? 0,
-                lastPaymentDate: prev[0]?.paid_at || null,
-              };
-            })()}
+                const custPayments = receiptLedger.payments.filter((p: any) => p.status === 'paid' && p.paid_at);
+                for (const p of custPayments) {
+                  events.push({ date: new Date(p.paid_at!), type: 'payment', amount: p.amount, paymentId: p.id });
+                }
+                events.sort((a, b) => a.date.getTime() - b.date.getTime());
+
+                let runningDebt = 0;
+                let runningCredit = 0;
+                const snapshots = new Map<string, { before: number; after: number; credit: number }>();
+
+                for (const event of events) {
+                  if (event.type === 'bill') {
+                    if (runningCredit >= event.amount) {
+                      runningCredit -= event.amount;
+                    } else {
+                      const remainingBill = event.amount - runningCredit;
+                      runningCredit = 0;
+                      runningDebt += remainingBill;
+                    }
+                  } else {
+                    const beforeDebt = runningDebt;
+                    if (event.amount >= runningDebt) {
+                      const overflow = event.amount - runningDebt;
+                      runningDebt = 0;
+                      runningCredit += overflow;
+                    } else {
+                      runningDebt -= event.amount;
+                    }
+                    snapshots.set(event.paymentId!, { before: beforeDebt, after: runningDebt, credit: runningCredit });
+                  }
+                }
+
+                const snapshot = snapshots.get(selectedReceipt.id);
+                const prev = custPayments
+                  .filter((p: any) => selectedReceipt.paid_at && new Date(p.paid_at!) < new Date(selectedReceipt.paid_at!) && p.id !== selectedReceipt.id)
+                  .sort((a: any, b: any) => new Date(b.paid_at!).getTime() - new Date(a.paid_at!).getTime());
+
+                return {
+                  balanceBefore: snapshot?.before ?? 0,
+                  balanceAfter: snapshot?.after ?? 0,
+                  creditBalance: snapshot?.credit ?? Number((customer as any)?.credit_balance || 0),
+                  lastPaymentDate: prev[0]?.paid_at || null,
+                };
+              })()}
+
           />
         )}
 
