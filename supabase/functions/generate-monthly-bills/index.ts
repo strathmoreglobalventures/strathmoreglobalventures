@@ -81,8 +81,10 @@ async function sendCreditDeductionEmail(
 </table></td></tr></table>
 </body></html>`;
 
+    const senderEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'bills@sgvnigeria.com';
     await resend.emails.send({
-      from: 'SGV Waste Management <bills@sgvnigeria.online>',
+      from: `SGV Waste Management <${senderEmail}>`,
+      reply_to: 'strathmoreglobalventures@gmail.com',
       to: [customer.email],
       subject: fullyPaid
         ? `Credit Balance Applied — ${monthLabel} Bill Fully Paid`
@@ -91,7 +93,7 @@ async function sendCreditDeductionEmail(
     });
     console.log(`Credit deduction email sent to ${customer.email}`);
   } catch (err) {
-    console.error(`Failed to send credit deduction email for customer ${customer.unique_id}`);
+    console.error(`Failed to send credit deduction email for customer ${customer.unique_id}:`, err);
   }
 }
 
@@ -139,15 +141,15 @@ serve(async (req) => {
 
     const now = new Date();
     const currentYearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
     const isPastMonth = billingMonth < currentYearMonth;
+    const isPrePriceIncrease = billingMonth < "2026-11";
+
     console.log("Generating bills for month:", billingMonth, isPastMonth ? "(past month)" : billingMonth > currentYearMonth ? "(future month)" : "(current month)");
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    // Initialize Resend for credit deduction notifications
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
     const resend = resendApiKey ? new Resend(resendApiKey) : null;
 
@@ -162,8 +164,6 @@ serve(async (req) => {
     }
 
     const pricing = pricingData as PropertyPricing[];
-
-    // Build pricing lookup map: "type|subtype" -> price
     const pricingMap = new Map<string, number>();
     for (const p of pricing) {
       pricingMap.set(`${p.housing_type}|${p.housing_subtype}`, p.price);
@@ -182,7 +182,7 @@ serve(async (req) => {
     const billingDate = `${billingMonth}-01`;
     const dueDate = `${billingMonth}-15`;
 
-    // Idempotency: only short-circuit when a FULL run already exists for this month.
+    // Idempotency: short-circuit when a FULL run already exists for this month
     if (!force) {
       const { data: existing, error: existingError } = await supabase
         .from("customer_bills")
@@ -209,10 +209,6 @@ serve(async (req) => {
           }),
           { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 }
         );
-      }
-
-      if (existing && existing.length > 0) {
-        console.log(`Partial bills exist for ${billingMonth} (${existing.length}/${customers.length}) — continuing run.`);
       }
     }
 
@@ -256,32 +252,52 @@ serve(async (req) => {
           return { skipped: true };
         }
 
-        let amount = 0;
-        let hasUnpricedSpace = false;
+        // Fetch existing bill FIRST
+        const { data: existingBill } = await supabase
+          .from("customer_bills")
+          .select("id, amount, paid_amount, status")
+          .eq("customer_id", customer.id)
+          .eq("billing_month", billingDate)
+          .maybeSingle();
 
-        for (const space of spaces) {
-          const units = space.units_occupied || 1;
-          if (space.custom_price != null && Number(space.custom_price) > 0) {
-            amount += Number(space.custom_price) * units;
-            continue;
-          }
-          const categoryMap: Record<string, string> = {
-            'Residential': 'residential',
-            'Commercial': 'commercial',
-            'Institutional': 'institutional',
-          };
-          const housingType = categoryMap[space.category] || space.category?.toLowerCase();
-          const pricePerUnit = pricingMap.get(`${housingType}|${space.property_type}`);
-          if (pricePerUnit === undefined) {
-            hasUnpricedSpace = true;
-            missingPricing.push(`${customer.full_name} (ID: ${customer.unique_id}): No price for ${space.category} - ${space.property_type}`);
-            continue;
-          }
-          amount += pricePerUnit * units;
+        const existingPaid = Number(existingBill?.paid_amount || 0);
+        const existingAmount = Number(existingBill?.amount || 0);
+
+        // HARD SAFETY RULE: Never modify or reopen a bill that is already marked paid for any past month
+        if (existingBill && existingBill.status === 'paid') {
+          return { skipped: true, amount: existingAmount };
         }
 
-        if ((hasUnpricedSpace && amount === 0) || amount <= 0) {
-          return { skipped: true };
+        // HARD SAFETY RULE: If an existing bill exists for pre-November 2026, keep its original amount
+        let amount = 0;
+        if (existingBill && isPrePriceIncrease && existingAmount > 0) {
+          amount = existingAmount;
+        } else {
+          let hasUnpricedSpace = false;
+          for (const space of spaces) {
+            const units = space.units_occupied || 1;
+            if (space.custom_price != null && Number(space.custom_price) > 0) {
+              amount += Number(space.custom_price) * units;
+              continue;
+            }
+            const categoryMap: Record<string, string> = {
+              'Residential': 'residential',
+              'Commercial': 'commercial',
+              'Institutional': 'institutional',
+            };
+            const housingType = categoryMap[space.category] || space.category?.toLowerCase();
+            const pricePerUnit = pricingMap.get(`${housingType}|${space.property_type}`);
+            if (pricePerUnit === undefined) {
+              hasUnpricedSpace = true;
+              missingPricing.push(`${customer.full_name} (ID: ${customer.unique_id}): No price for ${space.category} - ${space.property_type}`);
+              continue;
+            }
+            amount += pricePerUnit * units;
+          }
+
+          if ((hasUnpricedSpace && amount === 0) || amount <= 0) {
+            return { skipped: true };
+          }
         }
 
         const { data: custData } = await supabase
@@ -296,20 +312,10 @@ serve(async (req) => {
           ? (custData!.advance_months_covered as string[])
           : [];
 
-        // Fetch existing bill FIRST — never re-deduct balances against an already-paid month
-        const { data: existingBill } = await supabase
-          .from("customer_bills")
-          .select("id, amount, paid_amount, status")
-          .eq("customer_id", customer.id)
-          .eq("billing_month", billingDate)
-          .maybeSingle();
-
-        const existingPaid = Number(existingBill?.paid_amount || 0);
-
-        // If this month was explicitly covered by an advance payment plan, mark bill as paid
+        // Advance payment coverage
         if (advanceMonthsCovered.includes(billingMonth)) {
           if (existingBill) {
-            if (existingBill.status !== 'paid' || existingPaid < amount) {
+            if (existingBill.status !== 'paid' || existingPaid < amount || existingAmount !== amount) {
               await supabase
                 .from('customer_bills')
                 .update({ status: 'paid', paid_amount: amount, amount, updated_at: new Date().toISOString() })
@@ -333,18 +339,9 @@ serve(async (req) => {
           return { skipped: true, amount };
         }
 
-        // 1. If bill already exists AND is fully paid, NEVER touch it — do NOT re-open or inflate historical bills
-        if (existingBill && existingBill.status === 'paid') {
-          return { skipped: true, amount: Number(existingBill.amount) };
-        }
-
-        // 2. Protect historical bills: If a bill already exists, preserve its original billed amount
-        // New price rates from property_pricing only apply to newly generated bills for current/future months.
-        const billAmount = existingBill ? Number(existingBill.amount) : amount;
-
-        // Only the outstanding portion should draw from credit/advance
-        let outstanding = existingBill ? Math.max(billAmount - existingPaid, 0) : billAmount;
-        let appliedFromBalances = existingPaid; // paid_amount to persist on the bill
+        // Only deduct from credit/advance for non-past months
+        let outstanding = existingBill ? Math.max(amount - existingPaid, 0) : amount;
+        let appliedFromBalances = existingPaid;
 
         if (!isPastMonth && outstanding > 0 && creditBalance > 0) {
           const creditDeduction = Math.min(creditBalance, outstanding);
@@ -362,14 +359,14 @@ serve(async (req) => {
             balance_before: creditBalance,
             balance_after: newCreditBalance,
             billing_month: billingDate,
-            notes: `Credit balance deducted for ${billingMonth} billing (₦${billAmount.toLocaleString()})`,
+            notes: `Credit balance deducted for ${billingMonth} billing (₦${amount.toLocaleString()})`,
           });
 
           outstanding -= creditDeduction;
           appliedFromBalances += creditDeduction;
           const fullyPaid = outstanding <= 0;
           if (resend) {
-            await sendCreditDeductionEmail(resend, customer, billingMonth, creditDeduction, billAmount, newCreditBalance, fullyPaid);
+            await sendCreditDeductionEmail(resend, customer, billingMonth, creditDeduction, amount, newCreditBalance, fullyPaid);
           }
           await logCreditNotification(supabase, customer.id, billingMonth, creditDeduction, fullyPaid);
         }
@@ -391,7 +388,7 @@ serve(async (req) => {
               balance_before: advanceBalance,
               balance_after: newBalance,
               billing_month: billingDate,
-              notes: `Advance balance auto-deducted for ${billingMonth} billing (₦${billAmount.toLocaleString()})`,
+              notes: `Advance balance auto-deducted for ${billingMonth} billing (₦${amount.toLocaleString()})`,
             });
             outstanding -= deductionAmount;
             appliedFromBalances += deductionAmount;
@@ -401,14 +398,13 @@ serve(async (req) => {
         const finalStatus = outstanding <= 0 ? 'paid' : (appliedFromBalances > 0 ? 'partial' : 'unpaid');
 
         if (existingBill) {
-          // If bill was already settled or no balance changes occurred, skip
-          if (existingPaid === appliedFromBalances && Number(existingBill.amount) === billAmount && existingBill.status === finalStatus) {
-            return { skipped: true, amount: billAmount };
+          if (isPastMonth && Number(existingBill.amount) === amount && existingPaid === appliedFromBalances) {
+            return { skipped: true, amount };
           }
           const { error: updateError } = await supabase
             .from("customer_bills")
             .update({
-              amount: billAmount, // Strictly preserves original billed amount; never inflates retroactively
+              amount,
               paid_amount: appliedFromBalances,
               status: finalStatus,
               updated_at: new Date().toISOString(),
@@ -417,7 +413,7 @@ serve(async (req) => {
           if (updateError) {
             return { error: `Failed to update bill for ${customer.full_name}: ${updateError.message}` };
           }
-          return { updated: true, amount: billAmount };
+          return { updated: true, amount };
         } else {
           const { error: insertError } = await supabase
             .from("customer_bills")
@@ -440,7 +436,6 @@ serve(async (req) => {
       }
     };
 
-    // Process customers in parallel chunks for fast bill generation
     const CHUNK_SIZE = 25;
     const allCustomers = customers as Customer[];
     for (let i = 0; i < allCustomers.length; i += CHUNK_SIZE) {
@@ -454,7 +449,6 @@ serve(async (req) => {
       }
     }
 
-    // Combine missing pricing into errors
     if (missingPricing.length > 0) {
       errors.push(...missingPricing);
     }
@@ -475,10 +469,11 @@ serve(async (req) => {
       }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 }
     );
-  } catch (error) {
-    console.error("Error generating bills:", error);
+  } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : "Unknown error";
+    console.error("Generate bills error:", errorMsg);
     return new Response(
-      JSON.stringify({ error: error instanceof Error ? error.message : "Unknown error" }),
+      JSON.stringify({ success: false, error: errorMsg }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400 }
     );
   }
